@@ -1,0 +1,404 @@
+{% extends "base/base.html" %}
+
+{% block titulo %}
+    {% if es_auditoria_admin %}
+        Auditoría de Chat | RexMarket
+    {% else %}
+        Chat con {{ other_participant.first_name|default:other_participant.username }} | RexMarket
+    {% endif %}
+{% endblock %}
+
+{% block contenido %}
+{% load static %}
+<link rel="stylesheet" href="{% static 'css/conversation_details.css' %}?v=presencial-7">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+<!-- ESTRUCTURA PRINCIPAL DEL CHAT -->
+<div id="chat-app"
+     class="chat-container-fullscreen"
+     data-conversation-id="{{ conversation.id }}"
+     data-user-id="{{ request.user.id }}"
+     data-es-misma-sede="{{ es_misma_sede|yesno:'true,false' }}"
+     data-es-auditoria-admin="{{ es_auditoria_admin|yesno:'true,false' }}"
+     data-sede-lat="{{ sede_encuentro.latitud|stringformat:'f'|default:'-35.4357' }}"
+     data-sede-lng="{{ sede_encuentro.longitud|stringformat:'f'|default:'-71.6212' }}"
+     data-sede-radio="{{ sede_encuentro.radio_permitido_metros|default:150 }}"
+     data-login-url="{% url 'login' %}">
+
+    <!-- Encabezado del Chat -->
+    <div class="chat-header-custom d-flex justify-content-between align-items-center {% if es_auditoria_admin %}bg-dark{% else %}bg-primary{% endif %} text-white">
+        <div class="d-flex align-items-center">
+            {% if es_auditoria_admin %}
+                <a href="{% url 'monitor_pedidos_admin' %}" class="text-white me-3 text-decoration-none" title="Volver al Monitor de Administración">
+                    <i class="bi bi-arrow-left fs-4"></i>
+                </a>
+                <div class="bg-warning text-dark rounded-circle d-flex justify-content-center align-items-center fw-bold me-2 me-md-3 shadow-sm flex-shrink-0" style="width: 42px; height: 42px; font-size: 1.1rem;">
+                    <i class="bi bi-shield-lock-fill"></i>
+                </div>
+                <div class="lh-sm">
+                    <h6 class="mb-0 fw-bold text-truncate" style="max-width: 260px;">
+                        {% for p in participantes_chat %}
+                            {{ p.first_name }} {{ p.last_name }}{% if not forloop.last %} &bull; {% endif %}
+                        {% endfor %}
+                    </h6>
+                    <small class="text-warning">Supervisión Administrativa</small>
+                    {% if producto %}
+                        <div class="small text-white-50 text-truncate" style="max-width: 260px;">
+                            <i class="bi bi-tag-fill me-1"></i>{{ producto.nombre }} (${{ producto.precio_formateado|default:producto.precio }})
+                        </div>
+                    {% endif %}
+                </div>
+            {% else %}
+                <a href="{% url 'conversations_list' %}" class="text-white me-3 text-decoration-none" title="Volver a mis mensajes">
+                    <i class="bi bi-arrow-left fs-4"></i>
+                </a>
+                <div class="bg-white text-primary rounded-circle d-flex justify-content-center align-items-center fw-bold me-2 me-md-3 shadow-sm flex-shrink-0" style="width: 42px; height: 42px; font-size: 1.1rem;">
+                    {{ other_participant.first_name|slice:":1"|upper }}{{ other_participant.last_name|slice:":1"|upper }}
+                </div>
+                <div class="lh-sm">
+                    <h6 class="mb-0 fw-bold text-truncate" style="max-width: 180px;">{{ other_participant.first_name }} {{ other_participant.last_name }}</h6>
+                    <small id="user-status" class="text-white-50">Desconectado</small>
+                    {% if producto %}
+                        <div class="small text-white-50 text-truncate" style="max-width: 220px;">
+                            <i class="bi bi-tag-fill me-1"></i>{{ producto.nombre }} (${{ producto.precio_formateado|default:producto.precio }})
+                        </div>
+                    {% endif %}
+                </div>
+            {% endif %}
+        </div>
+
+        <!-- Botón de Acción Adaptativo (Oculto en Modo Auditoría) -->
+        <div>
+            {% if es_auditoria_admin %}
+                <span class="badge bg-warning text-dark py-2 px-3 fw-bold">
+                    <i class="bi bi-eye-fill me-1"></i>Modo Auditoría
+                </span>
+            {% elif not producto %}
+                <span class="badge bg-light text-primary py-2 px-3 fw-semibold">
+                    <i class="bi bi-chat-dots-fill me-1"></i>Consulta Directa
+                </span>
+            {% elif producto.vendido %}
+                <span class="badge bg-danger py-2 px-3 fw-bold">
+                    <i class="bi bi-bag-check-fill me-1"></i>Vendido
+                </span>
+            {% elif not es_misma_sede and not acepta_envio %}
+                <span class="badge bg-warning text-dark py-2 px-3" title="El vendedor solo entrega presencialmente en {{ sede_vendedor.nombre|default:'su sede' }}">
+                    <i class="bi bi-geo-alt-fill me-1"></i>Solo en {{ sede_vendedor.nombre|default:"su sede" }}
+                </span>
+            {% else %}
+                <button type="button" id="btn-pactar-entrega" class="btn btn-light btn-sm text-primary fw-bold shadow-sm btn-tracking-header" {% if producto.reservado %}disabled{% endif %}>
+                    {% if producto.reservado %}
+                        <i class="bi bi-hourglass-split me-1 text-warning"></i>Reservado
+                    {% elif es_misma_sede %}
+                        <i class="bi bi-geo-alt-fill me-1 text-danger"></i>
+                        <span class="d-none d-sm-inline">Pactar</span> Entrega
+                    {% else %}
+                        <i class="bi bi-truck me-1 text-primary"></i>
+                        <span class="d-none d-sm-inline">Coordinar</span> Envío
+                    {% endif %}
+                </button>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- BANNER DE MODO AUDITORÍA ADMINISTRATIVA -->
+    {% if es_auditoria_admin %}
+    <div class="bg-warning-subtle border-bottom border-warning px-3 py-2 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
+        <div class="text-dark">
+            <i class="bi bi-shield-check text-warning-emphasis me-1"></i>
+            <strong>Vista de Auditoría (Solo Lectura):</strong> Conversación entre
+            {% for p in participantes_chat %}
+                <strong>{{ p.first_name }} ({{ p.username }})</strong>{% if not forloop.last %} y {% endif %}
+            {% endfor %}.
+        </div>
+        <span class="badge bg-dark">No altera estado de mensajes leídos</span>
+    </div>
+    {% else %}
+    <!-- AVISO DE SEGURIDAD Y MODERACIÓN -->
+    <div id="chat-security-banner-full" class="bg-warning-subtle border-bottom border-warning px-3 py-2 small" style="display: none;">
+        <div class="d-flex align-items-start justify-content-between gap-2">
+            <div class="text-dark">
+                <i class="bi bi-shield-lock-fill text-warning-emphasis me-1"></i>
+                <strong>Seguridad RexMarket:</strong> Esta conversación queda registrada y cuenta con moderación automática. Podrá ser revisada por administradores en caso de reporte o infracción a las normas. No compartas contraseñas ni envíes tu código QR por chat.
+            </div>
+            <button type="button" id="btn-aceptar-aviso-chat" class="btn btn-sm btn-warning fw-bold text-dark flex-shrink-0 px-3">
+                Entendido
+            </button>
+        </div>
+    </div>
+    <div id="chat-security-banner-mini" class="bg-light border-bottom px-3 py-1 text-muted d-flex justify-content-between align-items-center" style="font-size: 0.75rem; display: none;">
+        <span><i class="bi bi-shield-check text-success me-1"></i>Chat protegido y sujeto a revisión administrativa ante reportes.</span>
+        <button type="button" id="btn-mostrar-aviso-chat" class="btn btn-link btn-sm p-0 text-decoration-none text-secondary" style="font-size: 0.75rem;">
+            Ver normas
+        </button>
+    </div>
+    {% endif %}
+
+    <!-- BANNER DE TRACKING EN TIEMPO REAL -->
+    <div id="tracking-banner" class="tracking-banner border-bottom" hidden>
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-2">
+            <span class="badge bg-primary rounded-pill" id="badge-lugar">Lugar: Cargando...</span>
+            <small class="text-muted fw-bold" id="badge-estado-texto">Estado: Acordado</small>
+        </div>
+
+        <!-- Timeline para Entrega Presencial -->
+        <section id="avance-presencial" aria-label="Seguimiento de entrega presencial"
+                 data-contraparte="{{ other_participant.first_name }}" hidden>
+            <div class="avance-filas" aria-live="polite"></div>
+            <button type="button" class="encuentro-ver" aria-haspopup="dialog">
+                <i class="bi bi-map" aria-hidden="true"></i> Ver punto de encuentro
+            </button>
+            <dialog class="encuentro-dialogo" aria-labelledby="titulo-mapa-encuentro">
+                <header>
+                    <div>
+                        <small>Entrega presencial</small>
+                        <h2 id="titulo-mapa-encuentro">Punto de encuentro</h2>
+                    </div>
+                    <form method="dialog">
+                        <button class="btn-close" aria-label="Cerrar mapa"></button>
+                    </form>
+                </header>
+                <iframe class="encuentro-mapa" title="Mapa del punto de encuentro" referrerpolicy="strict-origin-when-cross-origin" hidden></iframe>
+                <div class="encuentro-pie">
+                    <span class="encuentro-gps"></span>
+                    <a class="btn btn-primary btn-sm encuentro-indicaciones" target="_blank" rel="noopener noreferrer" hidden>
+                        Cómo llegar <i class="bi bi-box-arrow-up-right"></i>
+                    </a>
+                </div>
+            </dialog>
+        </section>
+
+        <!-- Timeline para Envío Interregional -->
+        <div class="stepper-wrapper my-2" id="stepper-envio" style="display: none;">
+            <div id="step-envio-acordado" class="stepper-item active">
+                <div class="stepper-icon"><i class="bi bi-box-seam"></i></div>
+                <span class="step-label">Envío Acordado</span>
+            </div>
+            <div id="step-envio-enviado" class="stepper-item">
+                <div class="stepper-icon"><i class="bi bi-truck"></i></div>
+                <span class="step-label">En Tránsito</span>
+            </div>
+            <div id="step-envio-completado" class="stepper-item">
+                <div class="stepper-icon"><i class="bi bi-check-circle-fill"></i></div>
+                <span class="step-label">Recibido</span>
+            </div>
+        </div>
+
+        <!-- Botones de Acción Dinámicos -->
+        <div id="tracking-actions" class="{% if es_auditoria_admin %}d-none{% else %}d-flex justify-content-end align-items-center flex-wrap gap-2 mt-2{% endif %}"></div>
+    </div>
+
+    <!-- Cuerpo del Chat -->
+    <ul id="message-list" class="message-list list-unstyled flex-grow-1 p-3 overflow-auto"></ul>
+
+    <!-- Formulario de Envío o Barra de Solo Lectura -->
+    <div class="chat-input-area border-top p-2 bg-white">
+        {% if es_auditoria_admin %}
+            <div class="text-center text-muted py-2 small fw-semibold">
+                <i class="bi bi-lock-fill me-1"></i>El envío de mensajes está deshabilitado en modo de supervisión administrativa.
+            </div>
+        {% else %}
+            <form id="message-form" class="d-flex align-items-center gap-2 m-0" method="POST">
+                {% csrf_token %}
+                <input type="text" id="message-input" name="message" class="form-control border-0 shadow-sm py-2" placeholder="Escribe un mensaje..." maxlength="2000" required autocomplete="off">
+                <button type="submit" id="btn-send-message" class="btn-send shadow-sm btn btn-primary rounded-circle" title="Enviar">
+                    <i class="bi bi-send-fill fs-5"></i>
+                </button>
+            </form>
+        {% endif %}
+    </div>
+</div>
+
+{% if not es_auditoria_admin and producto %}
+<!-- MODAL 1: Pactar Entrega Presencial (Mapa Interactivo) o Envío Interregional -->
+<div class="modal fade" id="pactarEntregaModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title fw-bold">
+                    {% if es_misma_sede %}
+                        <i class="bi bi-geo-alt-fill me-2"></i>Punto de Encuentro en {{ sede_encuentro.nombre|default:"Sede INACAP" }}
+                    {% else %}
+                        <i class="bi bi-truck me-2"></i>Coordinar Envío Interregional
+                    {% endif %}
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+
+            <div class="modal-body">
+                {% if es_misma_sede %}
+                    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                        <span class="small text-muted">
+                            <i class="bi bi-hand-index-thumb text-primary me-1"></i>Haz clic o arrastra el marcador azul dentro del círculo permitido ({{ sede_encuentro.radio_permitido_metros|default:150 }}m).
+                        </span>
+                        <span id="badge-distancia-sede" class="badge bg-success">Dentro del campus (0 m)</span>
+                    </div>
+
+                    <div id="mapa-sede-interactivo" class="border shadow-sm mb-3"></div>
+
+                    <div class="mb-2">
+                        <label for="entrega-lugar-nombre" class="form-label fw-bold text-dark">Referencia exacta dentro de la sede:</label>
+                        <input type="text" id="entrega-lugar-nombre" class="form-control" maxlength="150" placeholder="Ej: Mesas frente a la cafetería, entrada principal, biblioteca..." required>
+                    </div>
+
+                    <div class="alert alert-light border small text-muted mb-0 mt-2">
+                        <i class="bi bi-clock-history text-primary me-1"></i>
+                        Si la propuesta no es respondida dentro de <strong>1 hora</strong>, expirará automáticamente. Al aceptarla, el artículo quedará <strong>Reservado</strong>.
+                    </div>
+
+                    <input type="hidden" id="entrega-lat" value="{{ sede_encuentro.latitud|stringformat:'f'|default:'-35.4357' }}">
+                    <input type="hidden" id="entrega-lng" value="{{ sede_encuentro.longitud|stringformat:'f'|default:'-71.6212' }}">
+                {% else %}
+                    <div class="alert alert-info border-0 rounded-3 small">
+                        <i class="bi bi-info-circle-fill me-1"></i>
+                        El producto se encuentra en <strong>{{ sede_vendedor.nombre|default:"otra sede" }}</strong>{% if sede_vendedor %} ({{ sede_vendedor.get_region_display }}){% endif %} y tú estás en <strong>{{ sede_comprador.nombre|default:"tu sede" }}</strong>{% if sede_comprador %} ({{ sede_comprador.get_region_display }}){% endif %}.
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="select-empresa-envio" class="form-label fw-bold">Empresa de Encomienda:</label>
+                        <select id="select-empresa-envio" class="form-select">
+                            <option value="Starken">Starken (Sucursal / Domicilio)</option>
+                            <option value="Chilexpress">Chilexpress</option>
+                            <option value="Bluexpress">Bluexpress</option>
+                            <option value="Correos de Chile">Correos de Chile</option>
+                        </select>
+                    </div>
+
+                    <div class="mb-2">
+                        <label for="input-direccion-envio" class="form-label fw-bold">Sucursal de retiro o dirección de destino:</label>
+                        <textarea id="input-direccion-envio" class="form-control" rows="2" maxlength="255" placeholder="Ej: Agencia Starken Talca Centro (por pagar) o dirección completa..."></textarea>
+                    </div>
+                {% endif %}
+            </div>
+
+            <div class="modal-footer border-0">
+                <button type="button" class="btn btn-light px-4" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" id="btn-confirmar-propuesta" class="btn btn-primary fw-bold px-4">
+                    {% if es_misma_sede %}Confirmar Punto de Encuentro{% else %}Proponer Envío{% endif %}
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL 2: Validación Exclusiva por Código QR Presencial -->
+<div class="modal fade" id="qrModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header bg-success text-white">
+                <h5 class="modal-title fw-bold"><i class="bi bi-qr-code-scan me-2"></i>Validación Presencial con QR</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+            <div class="modal-body text-center py-4">
+                <div id="vista-comprador-qr" style="display: none;">
+                    <p class="text-muted small mb-3">
+                        Cuando estés frente al vendedor y hayas revisado el producto, pídele que escanee este código QR con su cámara:
+                    </p>
+                    <div class="p-3 bg-white border border-2 border-success rounded-4 d-inline-block shadow-sm mb-3">
+                        <div id="qrcode-container"></div>
+                    </div>
+                    <div class="alert alert-warning py-2 px-3 small border-0 mb-0">
+                        <i class="bi bi-shield-exclamation me-1"></i>
+                        <strong>Seguridad presencial:</strong> No envíes capturas de este QR por chat. Solo debe escanearse en persona.
+                    </div>
+                </div>
+
+                <div id="vista-vendedor-qr" style="display: none;">
+                    <p class="text-muted small mb-3">
+                        Apunta la cámara de tu dispositivo al código QR que muestra el comprador en su pantalla:
+                    </p>
+                    <div id="qr-reader" class="border shadow-sm bg-dark"></div>
+                    <div id="qr-scanner-status" class="small text-muted mt-3 fw-semibold">
+                        <span class="spinner-border spinner-border-sm text-success me-1"></span>Iniciando cámara...
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL 3: Despachar Encomienda -->
+<div class="modal fade" id="despachoEnvioModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title fw-bold"><i class="bi bi-truck me-2"></i>Registrar Despacho de Encomienda</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+            <div class="modal-body">
+                <p class="text-muted small">Ingresa el número de orden o seguimiento del comprobante de envío para que el comprador pueda rastrear su paquete.</p>
+                <label for="input-codigo-seguimiento" class="form-label fw-bold">Código de Seguimiento:</label>
+                <input type="text" id="input-codigo-seguimiento" class="form-control form-control-lg" maxlength="100" placeholder="Ej: 987654321" autocomplete="off">
+            </div>
+            <div class="modal-footer border-0">
+                <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" id="btn-enviar-despacho" class="btn btn-primary fw-bold">Confirmar Despacho</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal de Valoración y Calificación -->
+<div class="modal fade" id="ratingModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg text-center">
+            <div class="modal-header bg-success text-white border-0">
+                <h5 class="modal-title fw-bold mb-0"><i class="bi bi-star-fill me-2"></i>¡Entrega Confirmada!</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+            <div class="modal-body p-4">
+                <p class="fs-6 text-muted mb-2">¿Cómo calificas la atención y el producto recibido? <span class="badge bg-light text-secondary border">Opcional</span></p>
+                <div class="mb-3 fs-1 text-warning" id="rating-stars-container">
+                    <i class="bi bi-star-fill star-item" data-value="1" style="cursor: pointer;"></i>
+                    <i class="bi bi-star-fill star-item" data-value="2" style="cursor: pointer;"></i>
+                    <i class="bi bi-star-fill star-item" data-value="3" style="cursor: pointer;"></i>
+                    <i class="bi bi-star-fill star-item" data-value="4" style="cursor: pointer;"></i>
+                    <i class="bi bi-star-fill star-item" data-value="5" style="cursor: pointer;"></i>
+                </div>
+                <input type="hidden" id="input-rating-value" value="5">
+                <div class="mb-3 text-start">
+                    <label class="form-label fw-bold small text-secondary">Opinión sobre el vendedor/producto:</label>
+                    <textarea id="input-rating-comment" class="form-control" rows="3" maxlength="1000" placeholder="Ej: Excelente comunicación, llegó a tiempo al punto acordado..."></textarea>
+                </div>
+            </div>
+            <div class="modal-footer border-0 justify-content-center gap-2 pt-0">
+                <button type="button" class="btn btn-outline-secondary px-4 rounded-pill" data-bs-dismiss="modal">
+                    Omitir
+                </button>
+                <button type="button" id="btn-guardar-valoracion" class="btn btn-success fw-bold px-4 rounded-pill">
+                    Enviar Calificación
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+{% if not es_auditoria_admin %}
+<!-- Modal para Reportar Mensaje -->
+<div class="modal fade" id="reportMessageModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header border-0 pb-0">
+                <h5 class="modal-title fw-bold text-danger"><i class="bi bi-flag-fill me-2"></i>Reportar Mensaje</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+            <div class="modal-body">
+                <p class="text-muted small mb-3">Si este mensaje incumple las normas de la comunidad, repórtalo para que un administrador lo revise.</p>
+                <input type="hidden" id="report-message-id">
+                <textarea id="report-reason" class="form-control" rows="3" maxlength="500" placeholder="Escribe el motivo del reporte..." required></textarea>
+            </div>
+            <div class="modal-footer border-0 pt-0">
+                <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" id="btn-submit-report" class="btn btn-danger">Enviar Reporte</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<script src="{% static 'js/conversation_detail.js' %}?v=presencial-7" defer></script>
+{% endblock %}

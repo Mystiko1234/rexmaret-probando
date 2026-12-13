@@ -1,0 +1,27 @@
+# Variables de entorno y credenciales
+.env
+.env.*
+
+# Entornos virtuales
+venv/
+.venv/
+env/
+
+# Archivos compilados de Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Base de datos local y multimedia de pruebas
+db.sqlite3
+media/
+staticfiles/
+
+# Configuración de editores y sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Carpeta MEDIA real de RexMarket y respaldos
+productos/
+*.bak
