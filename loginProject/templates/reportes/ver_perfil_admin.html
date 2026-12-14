@@ -38,27 +38,74 @@
             {% endif %}
           </div>
 
-          <form method="post" action="{% url 'sumar_advertencia_admin' usuario_target.id %}" class="mb-2">
+          {% if usuario_target.is_active and not perfil.esta_baneado and not usuario_target.is_staff and not usuario_target.is_superuser %}
+          <form method="post" action="{% url 'sumar_advertencia_admin' usuario_target.id %}" class="mb-3">
             {% csrf_token %}
+            <input type="hidden" name="clave_emision" value="{{ clave_advertencia }}">
+            <label for="motivo-advertencia" class="form-label small text-start d-block">Motivo visible para el estudiante</label>
+            <textarea id="motivo-advertencia" name="motivo" rows="2" class="form-control form-control-sm mb-2" minlength="8" maxlength="500" required></textarea>
             <button type="submit" class="btn btn-warning btn-sm w-100" onclick="return confirm('¿Añadir 1 advertencia a este usuario?');">
               <i class="bi bi-exclamation-triangle"></i> Sumar Advertencia (+1)
             </button>
           </form>
+          {% endif %}
 
+          {% if not usuario_target.is_superuser %}
+          {% if usuario_target.is_active or perfil.esta_baneado %}
           <form method="post" action="{% url 'cambiar_estado_usuario' usuario_target.id %}">
             {% csrf_token %}
+            <label for="motivo-estado-cuenta" class="form-label small text-start d-block">Motivo del cambio de estado que recibirá el estudiante</label>
+            <textarea id="motivo-estado-cuenta" name="motivo" rows="2" class="form-control form-control-sm mb-2" minlength="8" maxlength="500" required></textarea>
             {% if usuario_target.is_active %}
-              <button type="submit" class="btn btn-danger btn-sm w-100" onclick="return confirm('¿Suspender inmediatamente a este usuario?');">
+              <button type="submit" name="accion" value="suspender" class="btn btn-danger btn-sm w-100" onclick="return confirm('¿Suspender inmediatamente a este usuario?');">
                 <i class="bi bi-slash-circle"></i> Banear Cuenta
               </button>
             {% else %}
-              <button type="submit" class="btn btn-success btn-sm w-100" onclick="return confirm('¿Restaurar acceso a este usuario?');">
+              <button type="submit" name="accion" value="reactivar" class="btn btn-success btn-sm w-100" onclick="return confirm('¿Restaurar acceso a este usuario?');">
                 <i class="bi bi-check-circle"></i> Desbanear Cuenta
               </button>
             {% endif %}
           </form>
+          {% endif %}
+          {% endif %}
         </div>
       </div>
+      {% if advertencias_detalle %}
+      <section class="card shadow-sm border-0 mt-3">
+        <div class="card-body">
+          <h2 class="h6 mb-3">Advertencias del usuario</h2>
+          {% for advertencia in advertencias_detalle %}
+          <article class="border rounded-3 p-3 mb-3" id="advertencia-admin-{{ advertencia.id }}">
+            <h3 class="h6">#{{ advertencia.id }} · {{ advertencia.fecha_creacion|date:"d/m/Y" }}</h3>
+            <p class="text-break">{{ advertencia.motivo }}</p>
+            {% if advertencia.fecha_retiro %}
+              <p class="small text-break mb-0"><strong>Retirada.</strong> {{ advertencia.motivo_retiro }}</p>
+            {% else %}
+              {% with revision=advertencia.revisiones.all.0 %}
+              <form method="post" action="{% url 'gestionar_advertencia_admin' advertencia.id %}">
+                {% csrf_token %}
+                {% if revision.estado == 'pendiente' %}
+                  <p class="small text-break"><strong>Solicitud de revisión.</strong> {{ revision.motivo }}</p>
+                  <input type="hidden" name="revision_id" value="{{ revision.id }}">
+                {% elif revision.estado == 'rechazada' %}
+                  <p class="small text-break"><strong>Última revisión rechazada.</strong> {{ revision.respuesta }}</p>
+                {% endif %}
+                <label class="form-label small" for="motivo-resolucion-{{ advertencia.id }}">Motivo de la decisión</label>
+                <textarea id="motivo-resolucion-{{ advertencia.id }}" name="motivo" class="form-control form-control-sm mb-2" rows="2" minlength="8" maxlength="500" required></textarea>
+                {% if revision.estado == 'pendiente' %}
+                  <button class="btn btn-sm btn-success" type="submit" name="accion" value="aprobar">Aprobar y retirar</button>
+                  <button class="btn btn-sm btn-outline-secondary" type="submit" name="accion" value="rechazar">Rechazar revisión</button>
+                {% else %}
+                  <button class="btn btn-sm btn-outline-danger" type="submit" name="accion" value="retirar">Quitar advertencia (−1)</button>
+                {% endif %}
+              </form>
+              {% endwith %}
+            {% endif %}
+          </article>
+          {% endfor %}
+        </div>
+      </section>
+      {% endif %}
     </div>
 
     <!-- Productos del Usuario -->

@@ -1,0 +1,35 @@
+{% extends "base/base.html" %}
+
+{% block titulo %}Avisos de moderación | RexMarket{% endblock %}
+
+{% block contenido %}
+<section class="mx-auto" style="max-width: 720px" aria-labelledby="titulo-avisos">
+    <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
+        <h1 class="h4 mb-0" id="titulo-avisos">Avisos de moderación</h1>
+        {% if tiene_avisos_moderacion %}
+        <form method="post">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-outline-primary btn-sm">Marcar todos como leídos</button>
+        </form>
+        {% endif %}
+    </div>
+    <a class="d-inline-block mb-3" href="{% url 'profile' %}">Ir a mi perfil</a>
+    {% for aviso in pagina %}
+    <article class="card mb-2 {% if not aviso.leido %}border-primary{% endif %}">
+        <div class="card-body">
+            <h2 class="h6">{{ aviso.titulo }}</h2>
+            <time class="small text-muted">{{ aviso.fecha|date:"d/m/Y H:i" }}</time>
+            <div class="mt-2 text-break">{{ aviso.detalle|linebreaksbr }}</div>
+        </div>
+    </article>
+    {% empty %}
+    <p class="text-muted">Todavía no tienes avisos de moderación.</p>
+    {% endfor %}
+    {% if pagina.has_other_pages %}
+    <nav class="d-flex gap-3 mt-3" aria-label="Páginas de avisos">
+        {% if pagina.has_previous %}<a href="?page={{ pagina.previous_page_number }}">Anterior</a>{% endif %}
+        {% if pagina.has_next %}<a href="?page={{ pagina.next_page_number }}">Siguiente</a>{% endif %}
+    </nav>
+    {% endif %}
+</section>
+{% endblock %}

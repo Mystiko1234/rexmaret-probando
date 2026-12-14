@@ -48,6 +48,8 @@ urlpatterns = [
     path('verify-email/', views.VerifyEmailView.as_view(), name='verify_email'),
     path('verify-email/resend/', views.resend_verification_code, name='resend_verification_code'),
     path('profile/', views.ProfileView.as_view(), name='profile'),
+    path('perfil/avisos/', views.avisos_moderacion_usuario, name='avisos_moderacion'),
+    path('perfil/advertencias/<int:advertencia_id>/revision/', views.solicitar_revision_advertencia, name='solicitar_revision_advertencia'),
     path('delete-account/', views.DeleteAccountView.as_view(), name='delete_account'),
 
     # Productos y Comisiones Transbank
@@ -93,6 +95,7 @@ urlpatterns = [
     path('administracion/usuarios/', views.gestion_usuarios, name='gestion_usuarios'),
     path('administracion/usuarios/perfil/<int:user_id>/', views.ver_perfil_admin, name='ver_perfil_admin'),
     path('administracion/usuarios/advertir/<int:user_id>/', views.sumar_advertencia_admin, name='sumar_advertencia_admin'),
+    path('administracion/advertencias/<int:advertencia_id>/resolver/', views.gestionar_advertencia_admin, name='gestionar_advertencia_admin'),
     path('administracion/usuarios/estado/<int:user_id>/', views.cambiar_estado_usuario, name='cambiar_estado_usuario'),
     path('administracion/usuarios/eliminar/<int:user_id>/', views.eliminar_usuario_definitivo, name='eliminar_usuario_definitivo'),
     path('administracion/eliminaciones/<int:solicitud_id>/resolver/', views.resolver_solicitud_eliminacion_admin, name='resolver_solicitud_eliminacion_admin'),

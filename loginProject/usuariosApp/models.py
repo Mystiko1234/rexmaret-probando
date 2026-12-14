@@ -1,5 +1,6 @@
 import logging
 import re
+import uuid
 from datetime import timedelta
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
@@ -11,6 +12,7 @@ from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.timezone import now
+from usuariosApp.notificaciones_moderacion import avisar_moderacion, notificar_suspension
 
 logger = logging.getLogger(__name__)
 
@@ -457,30 +459,33 @@ class Perfil(models.Model):
     comuna = models.CharField(max_length=100, blank=True, null=True)
     advertencias = models.PositiveIntegerField(default=0)
     esta_baneado = models.BooleanField(default=False)
+    motivo_suspension = models.CharField(max_length=500, blank=True)
+    marca_suspension = models.UUIDField(null=True, blank=True, editable=False)
     inasistencias = models.PositiveIntegerField(default=0)
 
     def __str__(self):
         sede_nombre = self.sede.nombre if self.sede else "Sin sede"
         return f"Perfil de {self.usuario.username} - {sede_nombre} ({self.advertencias}/3 advertencias)"
 
-    def agregar_advertencia(self, motivo=None):
+    def agregar_advertencia(self, motivo, administrador=None, clave_emision=None):
         """Aumenta las advertencias con bloqueo de fila y suspende automáticamente al llegar a 3."""
         with transaction.atomic():
             perfil_lock = Perfil.objects.select_for_update().get(pk=self.pk)
-            perfil_lock.advertencias = F('advertencias') + 1
+            advertencia = Advertencia.objects.create(
+                usuario_id=perfil_lock.usuario_id, motivo=motivo, emitida_por=administrador, clave_emision=clave_emision,
+            )
+            perfil_lock.advertencias = Advertencia.objects.filter(
+                usuario_id=perfil_lock.usuario_id, fecha_retiro__isnull=True,
+            ).count()
             perfil_lock.save(update_fields=['advertencias'])
-            perfil_lock.refresh_from_db(fields=['advertencias', 'esta_baneado'])
-
             self.advertencias = perfil_lock.advertencias
+            avisar_moderacion(self.usuario_id, 'Nueva advertencia', motivo)
 
             if perfil_lock.advertencias >= 3 and not perfil_lock.esta_baneado:
-                perfil_lock.esta_baneado = True
-                perfil_lock.save(update_fields=['esta_baneado'])
+                perfil_lock.iniciar_suspension(
+                    f"Acumulaste {perfil_lock.advertencias} advertencias. Última advertencia: {motivo}"
+                )
                 self.esta_baneado = True
-
-                if self.usuario.is_active:
-                    self.usuario.is_active = False
-                    self.usuario.save(update_fields=['is_active'])
 
                 detalle_aud = (
                     f"Suspensión automática de {self.usuario.username} al acumular "
@@ -495,6 +500,22 @@ class Perfil(models.Model):
                     accion='SUSPENSION_USUARIO',
                     detalle=detalle_aud
                 )
+            return advertencia
+
+    def iniciar_suspension(self, motivo):
+        """Registra una nueva suspensión con el usuario y su perfil bloqueados."""
+        if self.esta_baneado:
+            return False
+        self.esta_baneado = True
+        self.motivo_suspension = motivo[:500]
+        self.marca_suspension = uuid.uuid4()
+        self.save(update_fields=['esta_baneado', 'motivo_suspension', 'marca_suspension'])
+        usuario = self.usuario
+        if usuario.is_active:
+            usuario.is_active = False
+            usuario.save(update_fields=['is_active'])
+        notificar_suspension(self)
+        return True
 
     def registrar_inasistencia(self):
         """Incrementa de forma atómica el contador de inasistencias del usuario."""
@@ -510,19 +531,15 @@ class Perfil(models.Model):
         """Suspende la cuenta sincronizando User.is_active, Perfil.esta_baneado y la bitácora."""
         with transaction.atomic():
             perfil_lock = Perfil.objects.select_for_update().get(pk=self.pk)
-            perfil_lock.esta_baneado = True
-            perfil_lock.save(update_fields=['esta_baneado'])
+            if not perfil_lock.iniciar_suspension('Se detectó una infracción grave a las normas de convivencia.'):
+                return
             self.esta_baneado = True
-
-            if self.usuario.is_active:
-                self.usuario.is_active = False
-                self.usuario.save(update_fields=['is_active'])
 
             AuditoriaAdmin.objects.create(
                 administrador=None,
                 usuario_afectado=self.usuario,
                 accion='SUSPENSION_AUTOMATICA_IA',
-                detalle=f"Suspensión automática de {self.usuario.username} por Alerta Roja en chat. {motivo}"
+                detalle=f"Suspensión automática de {self.usuario.username} por alerta roja de moderación. {motivo}"
             )
 
 
@@ -582,6 +599,8 @@ class PagoDestacado(models.Model):
 class AuditoriaAdmin(models.Model):
     ACCIONES = [
         ('ADVERTENCIA_MANUAL', 'Advertencia Manual Sumada'),
+        ('ADVERTENCIA_RETIRADA', 'Advertencia retirada'),
+        ('REVISION_ADVERTENCIA', 'Revisión de advertencia resuelta'),
         ('PENALIZACION_INASISTENCIA', 'Advertencia Automática por Inasistencia'),
         ('SUSPENSION_AUTOMATICA_IA', 'Suspensión Automática por Moderación (IA/Filtro)'),
         ('SUSPENSION_USUARIO', 'Suspensión / Baneo de Cuenta'),
@@ -631,6 +650,56 @@ class AuditoriaAdmin(models.Model):
         return f"[{self.fecha:%d/%m/%Y %H:%M}] {actor} - {self.get_accion_display()}"
 
 
+class Advertencia(models.Model):
+    usuario = models.ForeignKey(User, on_delete=models.CASCADE, related_name='advertencias_individuales')
+    motivo = models.CharField(max_length=500)
+    clave_emision = models.UUIDField(null=True, unique=True, editable=False)
+    emitida_por = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name='advertencias_emitidas',
+    )
+    fecha_creacion = models.DateTimeField(default=now)
+    fecha_retiro = models.DateTimeField(null=True, blank=True)
+    motivo_retiro = models.CharField(max_length=500, blank=True)
+    retirada_por = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name='advertencias_retiradas',
+    )
+
+    class Meta:
+        ordering = ['-fecha_creacion', '-id']
+        indexes = [models.Index(fields=['usuario', 'fecha_retiro'])]
+
+
+class RevisionAdvertencia(models.Model):
+    class Estado(models.TextChoices):
+        PENDIENTE = 'pendiente', 'En revisión'
+        APROBADA = 'aprobada', 'Aprobada'
+        RECHAZADA = 'rechazada', 'Rechazada'
+
+    advertencia = models.ForeignKey(Advertencia, on_delete=models.CASCADE, related_name='revisiones')
+    motivo = models.CharField(max_length=1000)
+    estado = models.CharField(max_length=12, choices=Estado.choices, default=Estado.PENDIENTE)
+    respuesta = models.CharField(max_length=500, blank=True)
+    revisada_por = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='revisiones_advertencia')
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+    fecha_resolucion = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-fecha_creacion', '-id']
+        indexes = [models.Index(fields=['advertencia', 'estado']), models.Index(fields=['estado', 'fecha_creacion'])]
+
+
+class AvisoModeracion(models.Model):
+    usuario = models.ForeignKey(User, on_delete=models.CASCADE, related_name='avisos_moderacion')
+    titulo = models.CharField(max_length=100)
+    detalle = models.TextField()
+    leido = models.BooleanField(default=False)
+    fecha = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-fecha', '-id']
+        indexes = [models.Index(fields=['usuario', 'leido'])]
+
+
 class ApelacionSuspension(models.Model):
     ESTADOS = [
         ('pendiente', 'Pendiente de Revisión'),
@@ -639,6 +708,7 @@ class ApelacionSuspension(models.Model):
     ]
 
     usuario = models.ForeignKey(User, on_delete=models.CASCADE, related_name='apelaciones')
+    marca_suspension = models.UUIDField(null=True, editable=False)
     motivo_estudiante = models.TextField()
     estado = models.CharField(max_length=15, choices=ESTADOS, default='pendiente')
     respuesta_admin = models.TextField(blank=True, null=True)

@@ -108,6 +108,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'usuariosApp.notificaciones_moderacion.contexto_avisos_moderacion',
             ],
         },
     },
@@ -173,6 +174,10 @@ EMAIL_USE_TLS = True
 EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', 'oficialrexmarket@gmail.com')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
 DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER)
+REXMARKET_URL_PUBLICA = os.environ.get(
+    'REXMARKET_URL_PUBLICA',
+    'http://127.0.0.1:8000' if DEBUG else 'https://54-174-86-119.sslip.io',
+)
 ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', 'acarreandomalos@gmail.com')
 
 # Configuración Channels y Caché (usa Redis si REDIS_URL está definido en .env; fallback local sin romper desarrollo)

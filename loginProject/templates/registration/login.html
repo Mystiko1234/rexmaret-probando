@@ -56,29 +56,6 @@
 
                     <!-- Alertas -->
                     <div class="animate-stagger-3">
-                        {% if usuario_suspendido %}
-                            <div class="alert alert-danger border-0 shadow-sm text-start" role="alert">
-                                <div class="d-flex align-items-start">
-                                    <i class="bi bi-shield-lock-fill fs-4 me-2 mt-1"></i>
-                                    <div>
-                                        <h6 class="fw-bold mb-1">Cuenta suspendida temporalmente</h6>
-                                        <p class="small mb-2">
-                                            Tu cuenta (<strong>{{ usuario_suspendido.username }}</strong>) se encuentra suspendida por acumulación de advertencias o infracción a las normas de convivencia.
-                                        </p>
-                                        {% if apelacion_pendiente %}
-                                            <span class="badge bg-warning text-dark">
-                                                <i class="bi bi-hourglass-split me-1"></i>Ya tienes una solicitud de apelación en revisión ({{ apelacion_pendiente.fecha_creacion|date:"d/m/Y" }})
-                                            </span>
-                                        {% else %}
-                                            <a href="{% url 'solicitar_apelacion' %}?rut={{ usuario_suspendido.username }}" class="btn btn-sm fw-bold rounded-pill bg-white">
-                                                <i class="bi bi-envelope-paper me-1"></i>¿Crees que fue un error? Enviar solicitud de desbaneo
-                                            </a>
-                                        {% endif %}
-                                    </div>
-                                </div>
-                            </div>
-                        {% endif %}
-
                         {% if messages %}
                             {% for message in messages %}
                                 <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show border-0 shadow-sm" role="alert">

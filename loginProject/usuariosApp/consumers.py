@@ -580,9 +580,11 @@ class NotificationConsumer(AsyncWebsocketConsumer):
 
 class AdminReportesConsumer(AsyncWebsocketConsumer):
     @database_sync_to_async
-    def _es_admin_habilitado(self, user_id):
+    def _es_admin_habilitado(self, user_id, solo_superusuario=False):
         usuario = User.objects.select_related('perfil').filter(id=user_id, is_active=True).first()
         if not usuario or not (usuario.is_staff or usuario.is_superuser):
+            return False
+        if solo_superusuario and not usuario.is_superuser:
             return False
         perfil = getattr(usuario, 'perfil', None)
         return not bool(perfil and perfil.esta_baneado)
@@ -602,15 +604,25 @@ class AdminReportesConsumer(AsyncWebsocketConsumer):
             await self.channel_layer.group_discard(self.group_name, self.channel_name)
 
     async def nuevo_reporte(self, event):
+        categoria = event.get('categoria', 'MENSAJE')
+        if categoria in ('APELACION', 'REVISION_ADVERTENCIA') and not await self._es_admin_habilitado(
+            self.user.id, solo_superusuario=True,
+        ):
+            return
         await self.send(text_data=json.dumps({
             'tipo': 'NUEVO_REPORTE',
-            'categoria': event.get('categoria', 'MENSAJE'),
+            'categoria': categoria,
             'reporte': event['reporte_data']
         }))
 
     async def reporte_resuelto(self, event):
+        categoria = event.get('categoria', 'MENSAJE')
+        if categoria in ('APELACION', 'REVISION_ADVERTENCIA') and not await self._es_admin_habilitado(
+            self.user.id, solo_superusuario=True,
+        ):
+            return
         await self.send(text_data=json.dumps({
             'tipo': 'REPORTE_RESUELTO',
-            'categoria': event.get('categoria', 'MENSAJE'),
+            'categoria': categoria,
             'reporte_id': event['reporte_id']
         }))

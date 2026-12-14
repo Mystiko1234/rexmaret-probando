@@ -19,6 +19,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import AuthenticationForm
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.models import User
+from django.core import signing
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.mail import send_mail
@@ -34,21 +35,26 @@ from django.middleware.csrf import CsrfViewMiddleware
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
+from django.utils.decorators import method_decorator
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods, require_POST
 from django.views.generic import CreateView, DetailView
 from webpush import send_user_notification
 
 from usuariosApp.forms import ComentarioForm, CustomUserCreationForm, ProductoForm
 from usuariosApp.models import (
-    ApelacionSuspension, AuditoriaAdmin, Comentario, Conversation, Favorito,
+    Advertencia, ApelacionSuspension, AuditoriaAdmin, Comentario, Conversation, Favorito,
     Message, MessageReport, PagoComision, PagoDestacado, Pedido, Perfil,
-    Producto, Reporte, ReporteComentario, Sede, SolicitudEliminacionCuenta,
+    Producto, Reporte, ReporteComentario, RevisionAdvertencia, Sede, SolicitudEliminacionCuenta,
     VerificationCode
 )
 from usuariosApp.moderation import analyze_message
+from usuariosApp.notificaciones_moderacion import (
+    avisar_moderacion, enviar_correo_moderacion, firmar_acceso_apelacion, leer_acceso_apelacion,
+)
 from usuariosApp.transbank_service import (
     confirmar_transaccion_webpay, es_modo_simulacion, iniciar_transaccion_webpay
 )
@@ -63,7 +69,7 @@ TIEMPO_EXPIRACION_SOLICITUD_SEGUNDOS = 3600       # 1 hora para responder propue
 TIEMPO_EXPIRACION_ACORDADO_SEGUNDOS = 3 * 86400   # 72 horas para avanzar desde acordado
 TIEMPO_AUTO_COMPLETAR_ENVIO_SEGUNDOS = 7 * 86400  # 7 días para cierre automático de envío despachado
 TIEMPO_ESPERA_INASISTENCIA_SEGUNDOS = 600         # 10 minutos de espera mínima en campus
-RADIO_MAXIMO_CHECKIN_METROS = 150                 # Geocerca máxima en punto de encuentro
+RADIO_MAXIMO_CHECKIN_METROS = 15                  # Distancia máxima al pin para confirmar llegada y validar el QR
 MAX_LONGITUD_MENSAJE_CHAT = 2000
 MAX_INTENTOS_QR = 8                               # Límite de intentos fallidos de escaneo QR
 
@@ -79,6 +85,7 @@ TRANSICIONES_TRACKING_VALIDAS = {
 }
 
 VERIFICATION_CODE_TTL_MINUTES = 15
+VERIFICATION_RESEND_GRACE_MINUTES = 30
 VERIFICATION_RESEND_COOLDOWN_SECONDS = 30
 VERIFICATION_MAX_RESENDS = 3
 VERIFICATION_MAX_ATTEMPTS = 5
@@ -88,6 +95,8 @@ LOGIN_LOCKOUT_SECONDS = 600  # 10 minutos
 
 BUY_ORDER_COMISION_RE = re.compile(r'^RXM-\d+-[A-F0-9]{8}$')
 BUY_ORDER_DESTACADO_RE = re.compile(r'^RXM-DST-\d+-[137]D-[A-F0-9]{8}$')
+WEBPAY_PLAZO_INTENTO = timedelta(minutes=20)  # Margen antes de reemplazar un intento que aún figura INITIALIZED.
+WEBPAY_PLAZO_INICIO = timedelta(minutes=2)   # Recuperación si la creación se interrumpió antes de guardar el token.
 INVISIBLE_UNICODE_RE = re.compile(r'[\u00ad\u200b-\u200f\u2060\ufeff]')
 
 MENSAJE_TRACKING_CAMINO = '🚶 Voy en camino al punto de encuentro.'
@@ -120,19 +129,14 @@ def _obtener_ip_cliente(request):
     trusted_proxies = getattr(settings, 'TRUSTED_PROXY_IPS', {'127.0.0.1', '::1'})
 
     if remote_addr in trusted_proxies:
-        cf_connecting_ip = _validar_ip(request.META.get('HTTP_CF_CONNECTING_IP', ''))
-        if cf_connecting_ip:
-            return cf_connecting_ip
+        if settings.USE_CLOUDFLARE_PROXY:
+            cf_connecting_ip = _validar_ip(request.META.get('HTTP_CF_CONNECTING_IP', ''))
+            if cf_connecting_ip:
+                return cf_connecting_ip
+        # Nginx debe sobrescribir X-Real-IP con la IP que verificó.
         x_real_ip = _validar_ip(request.META.get('HTTP_X_REAL_IP', ''))
         if x_real_ip:
             return x_real_ip
-        x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR', '').strip()
-        if x_forwarded_for:
-            partes = [p.strip() for p in x_forwarded_for.split(',') if p.strip()]
-            if partes:
-                ip_xff = _validar_ip(partes[-1])
-                if ip_xff:
-                    return ip_xff
     return _validar_ip(remote_addr)
 
 
@@ -328,19 +332,6 @@ def calcular_distancia_metros(lat1, lon1, lat2, lon2):
     dlambda = math.radians(float(lon2) - float(lon1))
     a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
     return 2 * radio_tierra_m * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-
-def _obtener_radio_checkin_pedido(pedido) -> int:
-    sede = None
-    if getattr(pedido, "conversacion_id", None) and pedido.conversacion.producto:
-        sede = pedido.conversacion.producto.sede
-    if sede is None:
-        perfil_vendedor = getattr(pedido.vendedor, "perfil", None)
-        sede = getattr(perfil_vendedor, "sede", None)
-    return (
-        getattr(sede, "radio_permitido_metros", None)
-        or RADIO_MAXIMO_CHECKIN_METROS
-    )
-
 
 def _despachar_eventos_ws(eventos):
     """
@@ -924,7 +915,14 @@ class SignUpView(CreateView):
         return super().dispatch(request, *args, **kwargs)
 
     def post(self, request, *args, **kwargs):
-        # Prevención de Account Squatting: libera cuentas inactivas no baneadas cuyo código expiró o no existe
+        ip_cliente = _obtener_ip_cliente(request) or 'anon'
+        excedido, _ = _incrementar_rate_limit(f"signup_rl_{ip_cliente}", limite=5, timeout_segundos=600)
+        if excedido:
+            messages.error(request, 'Demasiados intentos de registro desde tu red. Intenta en 10 minutos.')
+            return redirect('signup')
+
+        # Libera cuentas inactivas después de que termine el plazo de reenvío.
+        limite_reenvio = timezone.now() - timedelta(minutes=VERIFICATION_RESEND_GRACE_MINUTES)
         rut_raw = request.POST.get('username', '').strip()
         email_raw = request.POST.get('email', '').strip().lower()
         rut_norm = _formatear_rut_login(rut_raw) if rut_raw else ''
@@ -950,7 +948,9 @@ class SignUpView(CreateView):
                     if perfil_cand and perfil_cand.esta_baneado:
                         continue
                     verif = VerificationCode.objects.select_for_update().filter(user=cand).first()
-                    if verif is None or (not verif.is_verified and verif.is_expired):
+                    if verif is None or (
+                        not verif.is_verified and verif.expires_at and verif.expires_at <= limite_reenvio
+                    ):
                         try:
                             with transaction.atomic():
                                 cand.delete()
@@ -966,12 +966,6 @@ class SignUpView(CreateView):
         return context
 
     def form_valid(self, form):
-        ip_cliente = _obtener_ip_cliente(self.request) or 'anon'
-        excedido, _ = _incrementar_rate_limit(f"signup_rl_{ip_cliente}", limite=5, timeout_segundos=600)
-        if excedido:
-            messages.error(self.request, 'Demasiados intentos de registro desde tu red. Intenta en 10 minutos.')
-            return self.form_invalid(form)
-
         try:
             with transaction.atomic():
                 user = form.save(commit=False)
@@ -1135,25 +1129,34 @@ def resend_verification_code(request):
             'message': 'Tu sesión de registro expiró. Vuelve a registrarte.'
         }, status=401)
 
-    user = User.objects.select_related('perfil').filter(id=user_id, is_active=False).first()
-    if not user:
-        return JsonResponse({
-            'success': False,
-            'message': 'Esta cuenta ya fue verificada o no existe.'
-        }, status=400)
-
-    if getattr(user, 'perfil', None) and user.perfil.esta_baneado:
-        request.session.pop('pending_user_id', None)
-        return JsonResponse({
-            'success': False,
-            'message': 'Esta cuenta se encuentra suspendida por administración.'
-        }, status=403)
-
     with transaction.atomic():
+        user = User.objects.select_for_update().filter(id=user_id, is_active=False).first()
+        if not user:
+            return JsonResponse({
+                'success': False,
+                'message': 'Esta cuenta ya fue verificada o no existe.'
+            }, status=400)
+
+        if getattr(user, 'perfil', None) and user.perfil.esta_baneado:
+            request.session.pop('pending_user_id', None)
+            return JsonResponse({
+                'success': False,
+                'message': 'Esta cuenta se encuentra suspendida por administración.'
+            }, status=403)
+
         record, _ = VerificationCode.objects.select_for_update().get_or_create(
             user=user,
             defaults={'code': _generar_codigo_verificacion()}
         )
+
+        ahora = timezone.now()
+        limite_reenvio = ahora - timedelta(minutes=VERIFICATION_RESEND_GRACE_MINUTES)
+        if record.expires_at and record.expires_at <= limite_reenvio:
+            request.session.pop('pending_user_id', None)
+            return JsonResponse({
+                'success': False,
+                'message': 'El plazo para reenviar el código terminó. Vuelve a registrarte.'
+            }, status=410)
 
         wait_seconds = record.seconds_until_resend(VERIFICATION_RESEND_COOLDOWN_SECONDS)
         if wait_seconds > 0:
@@ -1170,7 +1173,6 @@ def resend_verification_code(request):
                 'message': 'Alcanzaste el límite máximo de 3 reenvíos. Si tienes problemas con tu correo institucional, contacta a soporte.'
             }, status=429)
 
-        ahora = timezone.now()
         nuevo_codigo = _generar_codigo_verificacion()
         record.code = nuevo_codigo
         record.created_at = ahora
@@ -1213,8 +1215,6 @@ def login_register_view(request):
             return redirect('home')
 
     login_form = AuthenticationForm()
-    usuario_suspendido = None
-    apelacion_pendiente = None
 
     if request.method == "POST":
         rut_ingresado = request.POST.get('username', '').strip()
@@ -1234,8 +1234,6 @@ def login_register_view(request):
             return render(request, 'registration/login.html', {
                 'form': login_form,
                 'login_form': login_form,
-                'usuario_suspendido': None,
-                'apelacion_pendiente': None,
             })
 
         post_data = request.POST.copy()
@@ -1283,22 +1281,17 @@ def login_register_view(request):
                     )
                     return redirect('verify_email')
 
+                if esta_baneado:
+                    cache.delete(rl_rut_key)
+                    request.session.cycle_key()
+                    request.session['acceso_apelacion'] = firmar_acceso_apelacion(perfil_usuario)
+                    return redirect('solicitar_apelacion')
+
                 _incrementar_rate_limit(rl_ip_key, LOGIN_MAX_ATTEMPTS * 6, LOGIN_LOCKOUT_SECONDS)
                 _incrementar_rate_limit(rl_rut_key, LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_SECONDS)
 
-                usuario_suspendido = usuario
-                apelacion_pendiente = ApelacionSuspension.objects.filter(
-                    usuario=usuario,
-                    estado='pendiente'
-                ).first()
-
-                form_limpio = AuthenticationForm(initial={'username': usuario.username})
-                return render(request, 'registration/login.html', {
-                    'form': form_limpio,
-                    'login_form': form_limpio,
-                    'usuario_suspendido': usuario_suspendido,
-                    'apelacion_pendiente': apelacion_pendiente,
-                })
+                messages.error(request, 'Tu cuenta está inactiva. Contacta al equipo de administración para revisarla.')
+                return redirect('login')
 
         _incrementar_rate_limit(rl_ip_key, LOGIN_MAX_ATTEMPTS * 6, LOGIN_LOCKOUT_SECONDS)
         _incrementar_rate_limit(rl_rut_key, LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_SECONDS)
@@ -1306,103 +1299,90 @@ def login_register_view(request):
     return render(request, 'registration/login.html', {
         'form': login_form,
         'login_form': login_form,
-        'usuario_suspendido': usuario_suspendido,
-        'apelacion_pendiente': apelacion_pendiente,
     })
 
 
+@never_cache
 @require_http_methods(["GET", "POST"])
 def solicitar_apelacion_view(request):
-    """Permite a un estudiante suspendido enviar una solicitud formal de revisión/desbaneo."""
+    """Consulta o presenta una apelación con prueba de acceso del titular."""
     if request.user.is_authenticated:
-        if not _sesion_usuario_activa(request):
-            logout(request)
-        else:
+        if _sesion_usuario_activa(request):
             return redirect('home')
+        logout(request)
 
-    rut_inicial = request.GET.get('rut', '').strip()
+    token_correo = request.GET.get('acceso') if request.method == 'GET' else None
+    if token_correo:
+        credencial = leer_acceso_apelacion(token_correo, 7 * 24 * 3600)
+    else:
+        token_sesion = request.session.get('acceso_apelacion')
+        credencial = leer_acceso_apelacion(token_sesion, 30 * 60) if token_sesion else None
+
+    perfil = None
+    if credencial:
+        perfil = Perfil.objects.select_related('usuario').filter(
+            usuario_id=credencial['usuario'], usuario__is_active=False, esta_baneado=True,
+        ).first()
+        if perfil and (
+            str(perfil.marca_suspension) != credencial['suspension'] or not perfil.usuario.has_usable_password()
+        ):
+            perfil = None
+
+    if token_correo:
+        if perfil:
+            request.session.cycle_key()
+            request.session['acceso_apelacion'] = firmar_acceso_apelacion(perfil)
+        else:
+            request.session.pop('acceso_apelacion', None)
+            messages.error(request, 'El enlace ya no es válido. Ingresa tus credenciales para consultar tu cuenta.')
+        respuesta = redirect('solicitar_apelacion')
+        respuesta['Referrer-Policy'] = 'no-referrer'
+        return respuesta
 
     if request.method == 'POST':
-        ip_cliente = _obtener_ip_cliente(request) or 'anon'
-        excedido, _ = _incrementar_rate_limit(f"apelacion_rl_{ip_cliente}", limite=6, timeout_segundos=600)
-        if excedido:
-            messages.error(request, 'Demasiados intentos en poco tiempo. Espera 10 minutos antes de reintentar.')
-            return redirect('login')
-
-        rut_ingresado = _formatear_rut_login(request.POST.get('rut', ''))
-        correo_ingresado = request.POST.get('email', '').strip().lower()
-        motivo = _limpiar_texto_invisible(request.POST.get('motivo', ''))[:1500]
-
-        if len(motivo) < 20:
-            messages.error(request, 'Por favor detalla tu descargo en al menos 20 caracteres.')
-            return render(request, 'registration/solicitar_apelacion.html', {
-                'rut_inicial': rut_ingresado,
-                'email_inicial': correo_ingresado,
-                'motivo_inicial': motivo,
-            })
-
-        usuario = User.objects.select_related('perfil').filter(
-            username__iexact=rut_ingresado,
-            email__iexact=correo_ingresado
-        ).first()
-
-        if not usuario:
-            messages.error(request, 'No encontramos una cuenta que coincida con ese RUT y correo institucional.')
-            return render(request, 'registration/solicitar_apelacion.html', {
-                'rut_inicial': rut_ingresado,
-                'email_inicial': correo_ingresado,
-                'motivo_inicial': motivo,
-            })
-
-        if usuario.is_active:
-            messages.info(request, 'Tu cuenta se encuentra activa. Ya puedes iniciar sesión normalmente.')
-            return redirect('login')
-
-        perfil_usuario = getattr(usuario, 'perfil', None)
-        pendiente_verificacion = VerificationCode.objects.filter(user=usuario, is_verified=False).exists()
-        if pendiente_verificacion and not (perfil_usuario and perfil_usuario.esta_baneado):
-            request.session['pending_user_id'] = usuario.id
-            messages.warning(
-                request,
-                'Tu cuenta no está suspendida, aún falta verificar el código enviado a tu correo institucional.'
-            )
-            return redirect('verify_email')
-
-        if not (perfil_usuario and perfil_usuario.esta_baneado):
-            messages.error(request, 'Tu cuenta no registra una suspensión apelable. Contacta a soporte.')
-            return redirect('login')
+        if not perfil:
+            messages.error(request, 'Verifica tu identidad desde el inicio de sesión o desde el correo de suspensión.')
+            return redirect('solicitar_apelacion')
+        motivo = _limpiar_texto_invisible(request.POST.get('motivo', ''))
+        if not 20 <= len(motivo) <= 1500:
+            messages.error(request, 'Explica el motivo con 20 a 1500 caracteres.')
+            return redirect('solicitar_apelacion')
 
         with transaction.atomic():
-            if ApelacionSuspension.objects.select_for_update().filter(usuario=usuario, estado='pendiente').exists():
-                messages.warning(request, 'Ya tienes una solicitud de apelación pendiente de revisión por el administrador.')
+            usuario = User.objects.select_for_update().get(pk=perfil.usuario_id)
+            perfil_actual = Perfil.objects.select_for_update().get(pk=perfil.pk)
+            if usuario.is_active or not perfil_actual.esta_baneado or perfil_actual.marca_suspension != perfil.marca_suspension:
+                messages.info(request, 'La situación de tu cuenta cambió. Vuelve a ingresar para consultar su estado.')
                 return redirect('login')
-
+            if usuario.apelaciones.filter(estado='pendiente', marca_suspension=perfil.marca_suspension).exists():
+                messages.info(request, 'Ya tienes una apelación pendiente.')
+                return redirect('solicitar_apelacion')
+            excedido, _ = _incrementar_rate_limit(f"apelacion_usuario_{usuario.pk}", 3, 86400)
+            if excedido:
+                messages.error(request, 'Alcanzaste el límite de solicitudes de hoy. Puedes consultar tu última resolución aquí.')
+                return redirect('solicitar_apelacion')
             apelacion = ApelacionSuspension.objects.create(
-                usuario=usuario,
-                motivo_estudiante=motivo,
-                estado='pendiente'
+                usuario=usuario, motivo_estudiante=motivo, marca_suspension=perfil.marca_suspension,
             )
+            transaction.on_commit(lambda: _notificar_admin_reporte('APELACION', {
+                'id': apelacion.pk,
+                'usuario_rut': usuario.username,
+                'usuario_nombre': usuario.get_full_name() or usuario.username,
+                'motivo': motivo,
+                'fecha_display': timezone.localtime(apelacion.fecha_creacion).strftime('%d/%m/%Y %H:%M'),
+            }), robust=True)
+        messages.success(request, 'Apelación recibida. Consulta su estado aquí. También avisaremos por correo al resolverla.')
+        return redirect('solicitar_apelacion')
 
-        fecha_local = timezone.localtime(apelacion.fecha_creacion)
-        _notificar_admin_reporte('APELACION', {
-            'id': apelacion.id,
-            'usuario_rut': usuario.username,
-            'usuario_nombre': f"{usuario.first_name} {usuario.last_name}".strip() or usuario.username,
-            'motivo': apelacion.motivo_estudiante,
-            'fecha_display': fecha_local.strftime('%d/%m/%Y %H:%M'),
-        })
-
-        messages.success(
-            request,
-            'Tu solicitud de apelación fue enviada al equipo de administración. Recibirás una respuesta en tu correo institucional.'
-        )
-        return redirect('login')
-
+    if not perfil:
+        request.session.pop('acceso_apelacion', None)
     return render(request, 'registration/solicitar_apelacion.html', {
-        'rut_inicial': rut_inicial
+        'perfil_suspendido': perfil,
+        'ultima_apelacion': perfil.usuario.apelaciones.filter(marca_suspension=perfil.marca_suspension).first() if perfil else None,
     })
 
 
+@method_decorator(never_cache, name='dispatch')
 class ProfileView(LoginRequiredMixin, DetailView):
     model = User
     template_name = 'registration/profile.html'
@@ -1458,7 +1438,60 @@ class ProfileView(LoginRequiredMixin, DetailView):
         context['mis_ventas'] = mis_ventas
         context['pedidos_activos_count'] = pedidos_activos_count
         context['solicitud_eliminacion'] = solicitud_eliminacion
+        context['advertencias_activas'] = usuario.advertencias_individuales.filter(
+            fecha_retiro__isnull=True,
+        ).prefetch_related('revisiones')
         return context
+
+
+@login_required
+@_requerir_sesion_activa
+@never_cache
+@require_http_methods(["GET", "POST"])
+def avisos_moderacion_usuario(request):
+    avisos = request.user.avisos_moderacion.all()
+    if request.method == 'POST':
+        avisos.filter(leido=False).update(leido=True)
+        return redirect('avisos_moderacion')
+    pagina = Paginator(avisos, 20).get_page(request.GET.get('page'))
+    return render(request, 'registration/avisos_moderacion.html', {'pagina': pagina})
+
+
+@login_required
+@_requerir_sesion_activa
+@require_POST
+def solicitar_revision_advertencia(request, advertencia_id):
+    if not _usuario_habilitado_operar(request.user):
+        raise PermissionDenied
+    motivo = _limpiar_texto_invisible(request.POST.get('motivo', ''))
+    if not 15 <= len(motivo) <= 1000:
+        messages.error(request, 'Explica tu solicitud con 15 a 1000 caracteres.')
+        return redirect(f"{reverse('profile')}#advertencia-{advertencia_id}")
+
+    with transaction.atomic():
+        usuario = User.objects.select_for_update().get(pk=request.user.pk)
+        if not _usuario_habilitado_operar(usuario):
+            raise PermissionDenied
+        advertencia = get_object_or_404(
+            Advertencia.objects.select_for_update(), pk=advertencia_id, usuario=usuario,
+        )
+        if advertencia.fecha_retiro:
+            messages.info(request, 'Esta advertencia ya fue retirada.')
+            return redirect('profile')
+        if advertencia.revisiones.filter(estado=RevisionAdvertencia.Estado.PENDIENTE).exists():
+            messages.info(request, 'Ya hay una solicitud en revisión para esta advertencia.')
+        else:
+            excedido, _ = _incrementar_rate_limit(f"revision_advertencia_{usuario.pk}", 5, 3600)
+            if excedido:
+                messages.error(request, 'Enviaste varias solicitudes. Intenta nuevamente más tarde.')
+                return redirect(f"{reverse('profile')}#advertencia-{advertencia_id}")
+            revision = RevisionAdvertencia.objects.create(advertencia=advertencia, motivo=motivo)
+            transaction.on_commit(
+                lambda: _notificar_admin_reporte('REVISION_ADVERTENCIA', {'id': revision.pk}), robust=True,
+            )
+            messages.success(request, 'Tu solicitud quedó en revisión.')
+
+    return redirect(f"{reverse('profile')}#advertencia-{advertencia_id}")
 
 
 class DeleteAccountView(LoginRequiredMixin, View):
@@ -1830,6 +1863,52 @@ def lista_productos(request):
     })
 
 
+def _revisar_intentos_webpay(pagos):
+    """Consulta los intentos anteriores y solo descarta resultados concluyentes."""
+    limite_intento = timezone.now() - WEBPAY_PLAZO_INTENTO
+    rechazados = []
+    for pago in pagos.exclude(token_ws__isnull=True).exclude(token_ws='').order_by('-id'):
+        resultado = confirmar_transaccion_webpay(
+            pago.token_ws,
+            expected_buy_order=pago.buy_order,
+            expected_amount=pago.monto_comision,
+            expected_session_id=f"USR-{pago.vendedor_id}",
+            solo_consultar=True,
+        )
+        if resultado['aprobado']:
+            return pago, resultado, rechazados
+        if resultado['estado'] == 'rechazado' or (
+            resultado.get('estado_webpay') == 'INITIALIZED' and pago.fecha_creacion <= limite_intento
+        ):
+            rechazados.append(pago.id)
+    return None, None, rechazados
+
+
+def _hay_intento_webpay_pendiente(pagos):
+    """Se usa con el producto bloqueado, antes de generar otra orden de compra."""
+    pagos.filter(
+        Q(token_ws__isnull=True) | Q(token_ws=''),
+        fecha_creacion__lte=timezone.now() - WEBPAY_PLAZO_INICIO,
+    ).update(estado='rechazado')
+    return pagos.exists()
+
+
+def _buscar_retorno_webpay_interrumpido(request, modelo, patron_orden, orden, sesion, token):
+    if not patron_orden.fullmatch(orden):
+        return None
+    pagos = modelo.objects.filter(buy_order=orden).exclude(token_ws__isnull=True).exclude(token_ws='')
+    if token:
+        pagos = pagos.filter(token_ws=token)
+    pago = pagos.first()
+    if pago is None:
+        return None
+    if request.user.is_authenticated and request.user.id != pago.vendedor_id:
+        return None
+    if (sesion or not request.user.is_authenticated) and sesion != f"USR-{pago.vendedor_id}":
+        return None
+    return pago
+
+
 def _procesar_inicio_webpay(request, pago, return_view_name, error_redirect, mensaje_error):
     """Helper centralizado para iniciar una transacción Webpay Plus fuera de atomic()."""
     try:
@@ -1843,8 +1922,11 @@ def _procesar_inicio_webpay(request, pago, return_view_name, error_redirect, men
         messages.error(request, mensaje_error)
         return error_redirect()
 
+    actualizado = type(pago).objects.filter(pk=pago.pk, estado='pendiente').update(token_ws=token_ws)
+    if not actualizado:
+        messages.warning(request, 'Este intento de pago ya no está activo. Vuelve a intentar desde el sitio.')
+        return error_redirect()
     pago.token_ws = token_ws
-    pago.save(update_fields=['token_ws'])
 
     if es_modo_simulacion():
         return redirect(url_webpay)
@@ -1942,41 +2024,12 @@ def reintentar_pago_comision(request, producto_id):
         messages.info(request, 'La comisión de este producto ya fue pagada.')
         return redirect('detalle_producto', producto_id=producto_ref.id)
 
-    pagos_pendientes_token = list(
-        PagoComision.objects.filter(
-            producto=producto_ref,
-            vendedor=request.user,
-            estado='pendiente'
-        ).exclude(token_ws__isnull=True).exclude(token_ws='').order_by('-id')
+    pendientes = PagoComision.objects.filter(
+        producto=producto_ref,
+        vendedor=request.user,
+        estado='pendiente',
     )
-
-    pagos_a_rechazar_ids = []
-    pago_aprobado_previo = None
-    resultado_aprobado_previo = None
-    modo_sim = es_modo_simulacion()
-
-    for p_pend in pagos_pendientes_token:
-        try:
-            res_prev = confirmar_transaccion_webpay(
-                p_pend.token_ws,
-                resultado_simulado='rechazado' if modo_sim else None,
-                expected_buy_order=p_pend.buy_order,
-                expected_amount=p_pend.monto_comision,
-                expected_session_id=f"USR-{p_pend.vendedor_id}"
-            )
-        except Exception:
-            logger.exception("Error verificando PagoComision pendiente previo (buy_order=%s)", p_pend.buy_order)
-            messages.error(
-                request,
-                'No pudimos verificar un intento de pago anterior con Webpay. Intenta nuevamente en unos segundos.'
-            )
-            return redirect('profile')
-
-        if res_prev.get('aprobado'):
-            pago_aprobado_previo = p_pend
-            resultado_aprobado_previo = res_prev
-            break
-        pagos_a_rechazar_ids.append(p_pend.id)
+    pago_aprobado_previo, resultado_aprobado_previo, rechazados = _revisar_intentos_webpay(pendientes)
 
     with transaction.atomic():
         producto = get_object_or_404(
@@ -1984,6 +2037,8 @@ def reintentar_pago_comision(request, producto_id):
             id=producto_id,
             vendedor=request.user
         )
+        if rechazados:
+            pendientes.filter(id__in=rechazados).update(estado='rechazado')
 
         if pago_aprobado_previo is not None:
             pago_prev_lock = PagoComision.objects.select_for_update().get(id=pago_aprobado_previo.id)
@@ -1992,11 +2047,6 @@ def reintentar_pago_comision(request, producto_id):
                 pago_prev_lock.fecha_pago = timezone.now()
                 pago_prev_lock.codigo_autorizacion = resultado_aprobado_previo.get('authorization_code')
                 pago_prev_lock.save(update_fields=['estado', 'fecha_pago', 'codigo_autorizacion'])
-
-                PagoComision.objects.filter(
-                    producto=producto,
-                    estado='pendiente'
-                ).exclude(id=pago_prev_lock.id).update(estado='rechazado')
 
                 vendedor_obj = User.objects.select_related('perfil').get(id=producto.vendedor_id)
                 if producto.cancelado or not _usuario_habilitado_operar(vendedor_obj):
@@ -2019,12 +2069,6 @@ def reintentar_pago_comision(request, producto_id):
                 )
                 return redirect('detalle_producto', producto_id=producto.id)
 
-        if pagos_a_rechazar_ids:
-            PagoComision.objects.select_for_update().filter(
-                id__in=pagos_a_rechazar_ids,
-                estado='pendiente'
-            ).update(estado='rechazado')
-
         if producto.cancelado:
             messages.error(request, 'Esta publicación fue cancelada y no admite pagos.')
             return redirect('profile')
@@ -2036,6 +2080,10 @@ def reintentar_pago_comision(request, producto_id):
                 producto.save(update_fields=['comision_pagada', 'activo'])
             messages.info(request, 'La comisión de este producto ya fue pagada.')
             return redirect('detalle_producto', producto_id=producto.id)
+
+        if _hay_intento_webpay_pendiente(pendientes):
+            messages.info(request, 'Hay un pago en curso o por verificar. Si cerraste Webpay, reintenta en unos minutos.')
+            return redirect('profile')
 
         monto_producto = producto.precio_numerico
         if monto_producto <= 0:
@@ -2108,32 +2156,16 @@ def retorno_pago_comision(request):
     tbk_id_sesion = (request.POST.get('TBK_ID_SESION') or request.GET.get('TBK_ID_SESION') or '').strip()
     resultado_simulado = request.POST.get('resultado_simulado', 'rechazado') if modo_sim else None
 
-    if tbk_token or not token_ws:
-        if tbk_orden_compra and BUY_ORDER_COMISION_RE.match(tbk_orden_compra):
-            with transaction.atomic():
-                qs_cancel = PagoComision.objects.select_for_update().filter(
-                    buy_order=tbk_orden_compra,
-                    estado='pendiente'
-                )
-                if modo_sim or request.user.is_authenticated:
-                    qs_cancel = qs_cancel.filter(vendedor=request.user)
-                    if tbk_token:
-                        qs_cancel = qs_cancel.filter(token_ws=tbk_token)
-                elif tbk_token and tbk_id_sesion.startswith('USR-') and tbk_id_sesion[4:].isdigit():
-                    qs_cancel = qs_cancel.filter(
-                        vendedor_id=int(tbk_id_sesion[4:]),
-                        token_ws=tbk_token
-                    )
-                else:
-                    qs_cancel = qs_cancel.none()
-
-                qs_cancel.update(estado='rechazado')
-
-        motivo = 'La transacción fue anulada en Webpay.' if tbk_token else 'La sesión de pago en Webpay expiró o fue cancelada.'
-        messages.warning(request, f'{motivo} Puedes reintentar el pago desde tu perfil.')
-        return redirect('profile')
-
-    pago_inicial = get_object_or_404(PagoComision, token_ws=token_ws)
+    retorno_interrumpido = bool(tbk_token or not token_ws)
+    if retorno_interrumpido:
+        pago_inicial = _buscar_retorno_webpay_interrumpido(
+            request, PagoComision, BUY_ORDER_COMISION_RE, tbk_orden_compra, tbk_id_sesion, tbk_token,
+        )
+        if pago_inicial is None:
+            messages.warning(request, 'La sesión en Webpay se interrumpió. Revisa el estado del pago en tu perfil.')
+            return redirect('profile')
+    else:
+        pago_inicial = get_object_or_404(PagoComision, token_ws=token_ws)
 
     if modo_sim and pago_inicial.vendedor_id != request.user.id:
         raise PermissionDenied
@@ -2146,21 +2178,14 @@ def retorno_pago_comision(request):
         messages.warning(request, 'Esta sesión de pago ya fue procesada anteriormente.')
         return redirect('profile')
 
-    try:
-        resultado = confirmar_transaccion_webpay(
-            token_ws,
-            resultado_simulado=resultado_simulado,
-            expected_buy_order=pago_inicial.buy_order,
-            expected_amount=pago_inicial.monto_comision,
-            expected_session_id=f"USR-{pago_inicial.vendedor_id}"
-        )
-    except Exception:
-        logger.exception("Excepción confirmando Webpay comisión (buy_order=%s)", pago_inicial.buy_order)
-        messages.error(
-            request,
-            'Ocurrió un error de comunicación verificando tu pago con Transbank. Revisa el estado en tu perfil.'
-        )
-        return redirect('profile')
+    resultado = confirmar_transaccion_webpay(
+        pago_inicial.token_ws,
+        resultado_simulado=resultado_simulado,
+        expected_buy_order=pago_inicial.buy_order,
+        expected_amount=pago_inicial.monto_comision,
+        expected_session_id=f"USR-{pago_inicial.vendedor_id}",
+        solo_consultar=retorno_interrumpido,
+    )
 
     with transaction.atomic():
         producto = Producto.objects.select_for_update().get(id=pago_inicial.producto_id)
@@ -2174,17 +2199,16 @@ def retorno_pago_comision(request):
             messages.warning(request, 'Esta sesión de pago ya fue procesada anteriormente.')
             return redirect('profile')
 
-        if resultado.get('aprobado'):
+        if resultado['estado'] == 'pendiente':
+            messages.warning(request, 'Webpay aún no confirma el resultado. Revisa el pago desde tu perfil en unos minutos.')
+            return redirect('profile')
+
+        if resultado['aprobado']:
             ya_estaba_pagado = producto.comision_pagada
             pago.estado = 'pagado'
             pago.fecha_pago = timezone.now()
             pago.codigo_autorizacion = resultado.get('authorization_code')
             pago.save(update_fields=['estado', 'fecha_pago', 'codigo_autorizacion'])
-
-            PagoComision.objects.filter(
-                producto=producto,
-                estado='pendiente'
-            ).exclude(id=pago.id).update(estado='rechazado')
 
             vendedor_obj = User.objects.select_related('perfil').get(id=producto.vendedor_id)
             if producto.cancelado or producto.vendido or producto.reservado or not _usuario_habilitado_operar(vendedor_obj):
@@ -2276,59 +2300,29 @@ def destacar_producto(request, producto_id):
         dias = int(duracion)
         monto = precios[duracion]
 
-        pagos_pendientes_token = list(
-            PagoDestacado.objects.filter(
-                producto=producto,
-                vendedor=request.user,
-                estado='pendiente'
-            ).exclude(token_ws__isnull=True).exclude(token_ws='').order_by('-id')
+        pendientes = PagoDestacado.objects.filter(
+            producto=producto,
+            vendedor=request.user,
+            estado='pendiente',
         )
-
-        pagos_a_rechazar_ids = []
-        pago_aprobado_previo = None
-        resultado_aprobado_previo = None
-        modo_sim = es_modo_simulacion()
-
-        for p_pend in pagos_pendientes_token:
-            try:
-                res_prev = confirmar_transaccion_webpay(
-                    p_pend.token_ws,
-                    resultado_simulado='rechazado' if modo_sim else None,
-                    expected_buy_order=p_pend.buy_order,
-                    expected_amount=p_pend.monto,
-                    expected_session_id=f"USR-{p_pend.vendedor_id}"
-                )
-            except Exception:
-                logger.exception("Error verificando PagoDestacado pendiente previo (buy_order=%s)", p_pend.buy_order)
-                messages.error(
-                    request,
-                    'No pudimos verificar un intento de pago anterior con Webpay. Intenta nuevamente en unos segundos.'
-                )
-                return redirect('destacar_producto', producto_id=producto.id)
-
-            if res_prev.get('aprobado'):
-                pago_aprobado_previo = p_pend
-                resultado_aprobado_previo = res_prev
-                break
-            pagos_a_rechazar_ids.append(p_pend.id)
+        pago_aprobado_previo, resultado_aprobado_previo, rechazados = _revisar_intentos_webpay(pendientes)
 
         with transaction.atomic():
             prod_lock = get_object_or_404(Producto.objects.select_for_update(), id=producto.id, vendedor=request.user)
+            if rechazados:
+                pendientes.filter(id__in=rechazados).update(estado='rechazado')
 
             if pago_aprobado_previo is not None:
                 pago_prev_lock = PagoDestacado.objects.select_for_update().get(id=pago_aprobado_previo.id)
+                if pago_prev_lock.estado == 'pagado':
+                    messages.info(request, 'Ese intento de pago ya fue registrado.')
+                    return redirect('detalle_producto', producto_id=prod_lock.id)
                 if pago_prev_lock.estado == 'pendiente':
                     ahora = timezone.now()
                     pago_prev_lock.estado = 'pagado'
                     pago_prev_lock.fecha_pago = ahora
                     pago_prev_lock.codigo_autorizacion = resultado_aprobado_previo.get('authorization_code')
                     pago_prev_lock.save(update_fields=['estado', 'fecha_pago', 'codigo_autorizacion'])
-
-                    PagoDestacado.objects.filter(
-                        producto=prod_lock,
-                        vendedor=request.user,
-                        estado='pendiente'
-                    ).exclude(id=pago_prev_lock.id).update(estado='rechazado')
 
                     vendedor_obj = User.objects.select_related('perfil').get(id=prod_lock.vendedor_id)
                     if (
@@ -2361,15 +2355,13 @@ def destacar_producto(request, producto_id):
                     )
                     return redirect('detalle_producto', producto_id=prod_lock.id)
 
-            if pagos_a_rechazar_ids:
-                PagoDestacado.objects.select_for_update().filter(
-                    id__in=pagos_a_rechazar_ids,
-                    estado='pendiente'
-                ).update(estado='rechazado')
-
             if not prod_lock.comision_pagada or not prod_lock.activo or prod_lock.cancelado or prod_lock.vendido or prod_lock.reservado:
                 messages.error(request, 'El estado actual de este producto no permite destacarlo.')
                 return redirect('detalle_producto', producto_id=prod_lock.id)
+
+            if _hay_intento_webpay_pendiente(pendientes):
+                messages.info(request, 'Hay un pago en curso o por verificar. Si cerraste Webpay, reintenta en unos minutos.')
+                return redirect('destacar_producto', producto_id=prod_lock.id)
 
             buy_order = f"RXM-DST-{prod_lock.id}-{dias}D-{uuid.uuid4().hex[:8].upper()}"
             pago_dest = PagoDestacado.objects.create(
@@ -2416,39 +2408,16 @@ def retorno_pago_destacado(request):
     tbk_id_sesion = (request.POST.get('TBK_ID_SESION') or request.GET.get('TBK_ID_SESION') or '').strip()
     resultado_simulado = request.POST.get('resultado_simulado', 'rechazado') if modo_sim else None
 
-    if tbk_token or not token_ws:
-        producto_id_redir = None
-        if tbk_orden_compra and BUY_ORDER_DESTACADO_RE.match(tbk_orden_compra):
-            with transaction.atomic():
-                qs_cancel = PagoDestacado.objects.select_for_update().filter(
-                    buy_order=tbk_orden_compra,
-                    estado='pendiente'
-                )
-                if modo_sim or request.user.is_authenticated:
-                    qs_cancel = qs_cancel.filter(vendedor=request.user)
-                    if tbk_token:
-                        qs_cancel = qs_cancel.filter(token_ws=tbk_token)
-                elif tbk_token and tbk_id_sesion.startswith('USR-') and tbk_id_sesion[4:].isdigit():
-                    qs_cancel = qs_cancel.filter(
-                        vendedor_id=int(tbk_id_sesion[4:]),
-                        token_ws=tbk_token
-                    )
-                else:
-                    qs_cancel = qs_cancel.none()
-
-                pago_cancelado = qs_cancel.first()
-                if pago_cancelado:
-                    producto_id_redir = pago_cancelado.producto_id
-                    pago_cancelado.estado = 'rechazado'
-                    pago_cancelado.save(update_fields=['estado'])
-
-        motivo = 'El pago del destacado fue anulado en Webpay.' if tbk_token else 'La sesión de pago en Webpay expiró o fue cancelada.'
-        messages.warning(request, motivo)
-        if producto_id_redir:
-            return redirect('detalle_producto', producto_id=producto_id_redir)
-        return redirect('home')
-
-    pago_inicial = get_object_or_404(PagoDestacado, token_ws=token_ws)
+    retorno_interrumpido = bool(tbk_token or not token_ws)
+    if retorno_interrumpido:
+        pago_inicial = _buscar_retorno_webpay_interrumpido(
+            request, PagoDestacado, BUY_ORDER_DESTACADO_RE, tbk_orden_compra, tbk_id_sesion, tbk_token,
+        )
+        if pago_inicial is None:
+            messages.warning(request, 'La sesión en Webpay se interrumpió. Revisa el estado del destacado.')
+            return redirect('home')
+    else:
+        pago_inicial = get_object_or_404(PagoDestacado, token_ws=token_ws)
 
     if modo_sim and pago_inicial.vendedor_id != request.user.id:
         raise PermissionDenied
@@ -2461,21 +2430,14 @@ def retorno_pago_destacado(request):
         messages.warning(request, 'Esta transacción ya fue procesada anteriormente.')
         return redirect('detalle_producto', producto_id=pago_inicial.producto_id)
 
-    try:
-        resultado = confirmar_transaccion_webpay(
-            token_ws,
-            resultado_simulado=resultado_simulado,
-            expected_buy_order=pago_inicial.buy_order,
-            expected_amount=pago_inicial.monto,
-            expected_session_id=f"USR-{pago_inicial.vendedor_id}"
-        )
-    except Exception:
-        logger.exception("Excepción confirmando Webpay destacado (buy_order=%s)", pago_inicial.buy_order)
-        messages.error(
-            request,
-            'Ocurrió un error de comunicación verificando el pago con Transbank. Revisa tu publicación en unos instantes.'
-        )
-        return redirect('detalle_producto', producto_id=pago_inicial.producto_id)
+    resultado = confirmar_transaccion_webpay(
+        pago_inicial.token_ws,
+        resultado_simulado=resultado_simulado,
+        expected_buy_order=pago_inicial.buy_order,
+        expected_amount=pago_inicial.monto,
+        expected_session_id=f"USR-{pago_inicial.vendedor_id}",
+        solo_consultar=retorno_interrumpido,
+    )
 
     with transaction.atomic():
         producto = Producto.objects.select_for_update().get(id=pago_inicial.producto_id)
@@ -2489,7 +2451,11 @@ def retorno_pago_destacado(request):
             messages.warning(request, 'Esta transacción ya fue procesada anteriormente.')
             return redirect('detalle_producto', producto_id=producto.id)
 
-        if resultado.get('aprobado'):
+        if resultado['estado'] == 'pendiente':
+            messages.warning(request, 'Webpay aún no confirma el resultado. Revisa el destacado en unos minutos.')
+            return redirect('detalle_producto', producto_id=pago.producto_id)
+
+        if resultado['aprobado']:
             ahora = timezone.now()
             pago.estado = 'pagado'
             pago.fecha_pago = ahora
@@ -3588,7 +3554,7 @@ def get_conversation_messages(request, conversation_id):
                 'last_name': msg.sender.last_name or '',
             },
             'content': msg.content,
-            'timestamp': msg.timestamp.strftime('%d/%m/%Y %H:%M'),
+            'timestamp': timezone.localtime(msg.timestamp).strftime('%d/%m/%Y %H:%M'),
             'is_read': msg.is_read
         }
         for msg in messages_qs
@@ -4232,9 +4198,16 @@ def gestion_usuarios(request):
         .select_related('perfil__sede')
         .order_by('-date_joined')
     )
-    apelaciones_pendientes = ApelacionSuspension.objects.filter(estado='pendiente').select_related('usuario__perfil__sede')
+    apelaciones_pendientes = ApelacionSuspension.objects.filter(
+        Q(marca_suspension=F('usuario__perfil__marca_suspension'))
+        | Q(marca_suspension__isnull=True, usuario__perfil__marca_suspension__isnull=True),
+        estado='pendiente', usuario__is_active=False, usuario__perfil__esta_baneado=True,
+    ).select_related('usuario__perfil__sede')
     apelaciones_historial = ApelacionSuspension.objects.exclude(estado='pendiente').select_related('usuario', 'revisado_por').order_by('-fecha_resolucion')[:25]
     solicitudes_eliminacion = SolicitudEliminacionCuenta.objects.filter(estado='pendiente').select_related('usuario__perfil__sede')
+    revisiones_advertencias = RevisionAdvertencia.objects.filter(
+        estado=RevisionAdvertencia.Estado.PENDIENTE,
+    ).select_related('advertencia__usuario').order_by('fecha_creacion', 'id')
 
     return render(request, 'reportes/gestion_usuarios.html', {
         'usuarios_activos': usuarios_activos,
@@ -4242,6 +4215,7 @@ def gestion_usuarios(request):
         'apelaciones_pendientes': apelaciones_pendientes,
         'apelaciones_historial': apelaciones_historial,
         'solicitudes_eliminacion': solicitudes_eliminacion,
+        'revisiones_advertencias': revisiones_advertencias,
     })
 
 
@@ -4249,99 +4223,55 @@ def gestion_usuarios(request):
 @_requerir_sesion_activa
 @require_POST
 def resolver_apelacion_admin(request, apelacion_id):
-    """Permite al superusuario aprobar (reactivar cuenta) o rechazar una apelación con respaldo en bitácora."""
     if not request.user.is_superuser:
         raise PermissionDenied
-
     decision = request.POST.get('decision')
-    if decision not in ('aprobar', 'rechazar'):
-        messages.error(request, 'Decisión de apelación inválida.')
+    respuesta = _limpiar_texto_invisible(request.POST.get('respuesta_admin', ''))
+    if decision not in ('aprobar', 'rechazar') or not 8 <= len(respuesta) <= 1000:
+        messages.error(request, 'Selecciona una decisión y escribe una resolución de 8 a 1000 caracteres.')
         return redirect('gestion_usuarios')
 
-    respuesta = _limpiar_texto_invisible(request.POST.get('respuesta_admin', ''))[:1000]
-    if len(respuesta) < 8:
-        messages.error(request, 'Debes escribir una resolución de al menos 8 caracteres.')
-        return redirect('gestion_usuarios')
-
+    referencia = get_object_or_404(ApelacionSuspension, pk=apelacion_id)
     with transaction.atomic():
-        apelacion = get_object_or_404(ApelacionSuspension.objects.select_for_update(), id=apelacion_id)
-        if apelacion.estado != 'pendiente':
-            messages.info(request, 'Esta apelación ya fue resuelta previamente.')
+        usuario = get_object_or_404(User.objects.select_for_update(), pk=referencia.usuario_id)
+        perfil = get_object_or_404(Perfil.objects.select_for_update(), usuario=usuario)
+        apelacion = get_object_or_404(ApelacionSuspension.objects.select_for_update(), pk=apelacion_id)
+        if (
+            apelacion.estado != 'pendiente' or usuario.is_active
+            or not perfil.esta_baneado or usuario.is_superuser or not usuario.has_usable_password()
+            or apelacion.marca_suspension != perfil.marca_suspension
+        ):
+            messages.info(request, 'Esta apelación ya no está pendiente para una cuenta suspendida.')
             return redirect('gestion_usuarios')
 
-        usuario_target = User.objects.select_for_update().get(id=apelacion.usuario_id)
+        aprobada = decision == 'aprobar'
+        apelacion.estado = 'aprobada' if aprobada else 'rechazada'
         apelacion.respuesta_admin = respuesta
         apelacion.revisado_por = request.user
         apelacion.fecha_resolucion = timezone.now()
-
-        if decision == 'aprobar':
-            apelacion.estado = 'aprobada'
-            apelacion.save()
-
-            usuario_target.is_active = True
-            usuario_target.save(update_fields=['is_active'])
-
-            perfil, _ = Perfil.objects.get_or_create(usuario=usuario_target)
-            perfil_lock = Perfil.objects.select_for_update().get(pk=perfil.pk)
-            perfil_lock.esta_baneado = False
-            if perfil_lock.advertencias >= 3:
-                perfil_lock.advertencias = 2
-            perfil_lock.save(update_fields=['esta_baneado', 'advertencias'])
-
-            _registrar_auditoria(
-                request,
-                accion='REACTIVACION_USUARIO',
-                detalle=f"Apelación #{apelacion.id} APROBADA para {usuario_target.username}. Resolución: {respuesta}",
-                usuario_afectado=usuario_target
-            )
-            asunto = 'Apelación Aprobada - Cuenta Reactivada en RexMarket'
-            cuerpo = (
-                f"Hola {usuario_target.first_name or usuario_target.username},\n\n"
-                f"Tu solicitud de apelación (#{apelacion.id}) ha sido APROBADA por el equipo de administración.\n"
-                f"Observación: {respuesta}\n\n"
-                f"Ya puedes volver a iniciar sesión en RexMarket."
-            )
-            messages.success(
-                request,
-                f'Apelación #{apelacion.id} aprobada. La cuenta {usuario_target.username} fue reactivada.'
-            )
-        else:
-            apelacion.estado = 'rechazada'
-            apelacion.save()
-
-            _registrar_auditoria(
-                request,
-                accion='SUSPENSION_USUARIO',
-                detalle=f"Apelación #{apelacion.id} RECHAZADA para {usuario_target.username}. Motivo: {respuesta}",
-                usuario_afectado=usuario_target
-            )
-            asunto = 'Resolución de Apelación - RexMarket'
-            cuerpo = (
-                f"Hola {usuario_target.first_name or usuario_target.username},\n\n"
-                f"Tras revisar los antecedentes en nuestra bitácora, tu solicitud de apelación (#{apelacion.id}) ha sido RECHAZADA.\n"
-                f"Motivo: {respuesta}\n\n"
-                f"La suspensión de tu cuenta se mantiene vigente."
-            )
-            messages.warning(request, f'Apelación #{apelacion.id} rechazada. Se notificó al estudiante.')
-
-    _notificar_admin_reporte_cerrado('APELACION', apelacion.id)
-
-    try:
-        send_mail(
-            asunto,
-            cuerpo,
-            getattr(settings, 'DEFAULT_FROM_EMAIL', 'oficialrexmarket@gmail.com'),
-            [usuario_target.email],
-            fail_silently=True,
+        apelacion.save(update_fields=['estado', 'respuesta_admin', 'revisado_por', 'fecha_resolucion'])
+        if aprobada:
+            _reactivar_usuario_moderado(request, usuario, perfil, respuesta)
+        AuditoriaAdmin.objects.create(
+            administrador=request.user, usuario_afectado=usuario,
+            accion='REACTIVACION_USUARIO' if aprobada else 'SUSPENSION_USUARIO',
+            detalle=f"Apelación #{apelacion.pk}: {apelacion.estado}. Resolución: {respuesta}",
+            ip_origen=_obtener_ip_cliente(request),
         )
-    except Exception as e:
-        logger.warning("No se pudo enviar correo de resolución de apelación: %s", e)
+        asunto = 'Apelación aprobada: cuenta reactivada en RexMarket' if aprobada else 'Resolución de apelación en RexMarket'
+        acceso = 'Ya puedes volver a iniciar sesión.' if aprobada else 'La suspensión de tu cuenta sigue vigente.'
+        enviar_correo_moderacion(
+            usuario, asunto, f"Tu apelación #{apelacion.pk} fue {apelacion.estado}.\n\n{respuesta}\n\n{acceso}",
+        )
+        transaction.on_commit(lambda: _notificar_admin_reporte_cerrado('APELACION', apelacion.pk), robust=True)
 
+    messages.success(request, 'La resolución quedó registrada.')
     return redirect('gestion_usuarios')
 
 
 @login_required
 @_requerir_sesion_activa
+@never_cache
 def ver_perfil_admin(request, user_id):
     """Vista de alta seguridad: solo el superusuario puede consultar perfiles ajenos."""
     if not request.user.is_superuser:
@@ -4354,7 +4284,11 @@ def ver_perfil_admin(request, user_id):
     return render(request, 'reportes/ver_perfil_admin.html', {
         'usuario_target': usuario_target,
         'perfil': perfil,
-        'productos_usuario': productos_usuario
+        'productos_usuario': productos_usuario,
+        'advertencias_detalle': usuario_target.advertencias_individuales.prefetch_related('revisiones'),
+        'clave_advertencia': signing.dumps(
+            {'usuario': user_id, 'clave': uuid.uuid4().hex}, salt='rexmarket.emision-advertencia',
+        ),
     })
 
 
@@ -4365,7 +4299,20 @@ def sumar_advertencia_admin(request, user_id):
     if not request.user.is_superuser:
         raise PermissionDenied
 
-    motivo = _limpiar_texto_invisible(request.POST.get('motivo', ''))[:500] or "Incumplimiento de normas de convivencia / operación."
+    motivo = _limpiar_texto_invisible(request.POST.get('motivo', ''))
+    try:
+        emision = signing.loads(
+            request.POST.get('clave_emision', ''), salt='rexmarket.emision-advertencia', max_age=3600,
+        )
+        if emision['usuario'] != user_id:
+            raise signing.BadSignature
+        clave_emision = uuid.UUID(emision['clave'])
+    except (signing.BadSignature, KeyError, TypeError, ValueError):
+        messages.error(request, 'Recarga la ficha y vuelve a enviar la advertencia.')
+        return redirect('ver_perfil_admin', user_id=user_id)
+    if not 8 <= len(motivo) <= 500:
+        messages.error(request, 'Escribe un motivo de 8 a 500 caracteres que el estudiante pueda leer.')
+        return redirect('ver_perfil_admin', user_id=user_id)
 
     with transaction.atomic():
         _prebloquear_compromisos_usuario(user_id)
@@ -4373,10 +4320,19 @@ def sumar_advertencia_admin(request, user_id):
         if usuario_target.id == request.user.id or usuario_target.is_superuser:
             messages.error(request, "No puedes advertir a una cuenta superadministradora.")
             return redirect('ver_perfil_admin', user_id=user_id)
+        if usuario_target.is_staff:
+            messages.error(request, 'Las advertencias de este panel son para cuentas de estudiantes.')
+            return redirect('ver_perfil_admin', user_id=user_id)
 
         perfil, _ = Perfil.objects.get_or_create(usuario=usuario_target)
         perfil_lock = Perfil.objects.select_for_update().get(pk=perfil.pk)
-        perfil_lock.agregar_advertencia(motivo=motivo)
+        if Advertencia.objects.filter(clave_emision=clave_emision).exists():
+            messages.info(request, 'Esta advertencia ya fue registrada.')
+            return redirect('ver_perfil_admin', user_id=user_id)
+        if not usuario_target.is_active or perfil_lock.esta_baneado:
+            messages.error(request, 'Solo puedes emitir advertencias a cuentas activas.')
+            return redirect('ver_perfil_admin', user_id=user_id)
+        advertencia = perfil_lock.agregar_advertencia(motivo, request.user, clave_emision)
         total_adv = perfil_lock.advertencias
 
         if perfil_lock.esta_baneado:
@@ -4385,18 +4341,107 @@ def sumar_advertencia_admin(request, user_id):
                 usuario_target.save(update_fields=['is_active'])
             _liberar_compromisos_por_suspension(usuario_target, actor=request.user)
 
-    _registrar_auditoria(
-        request,
-        accion='ADVERTENCIA_MANUAL',
-        detalle=f"Se sumó advertencia a {usuario_target.username} (Total: {total_adv}/3). Motivo: {motivo}",
-        usuario_afectado=usuario_target
-    )
+        AuditoriaAdmin.objects.create(
+            administrador=request.user, usuario_afectado=usuario_target, accion='ADVERTENCIA_MANUAL',
+            detalle=f"Advertencia #{advertencia.pk}. Total {total_adv - 1} → {total_adv}. Motivo: {motivo}",
+            ip_origen=_obtener_ip_cliente(request),
+        )
 
     messages.warning(
         request,
         f"Se ha registrado una advertencia a {usuario_target.username}. (Total: {total_adv}/3)"
     )
     return redirect('ver_perfil_admin', user_id=user_id)
+
+
+def _retirar_advertencia(request, perfil, advertencia, motivo):
+    """Retira una advertencia con el usuario, el perfil y la advertencia bloqueados."""
+    ahora = timezone.now()
+    total_anterior = perfil.advertencias
+    advertencia.fecha_retiro = ahora
+    advertencia.motivo_retiro = motivo
+    advertencia.retirada_por = request.user
+    advertencia.save(update_fields=['fecha_retiro', 'motivo_retiro', 'retirada_por'])
+    advertencia.revisiones.filter(estado=RevisionAdvertencia.Estado.PENDIENTE).update(
+        estado=RevisionAdvertencia.Estado.APROBADA,
+        respuesta=motivo, revisada_por=request.user, fecha_resolucion=ahora,
+    )
+    perfil.advertencias = Advertencia.objects.filter(usuario_id=perfil.usuario_id, fecha_retiro__isnull=True).count()
+    perfil.save(update_fields=['advertencias'])
+    AuditoriaAdmin.objects.create(
+        administrador=request.user, usuario_afectado_id=perfil.usuario_id, accion='ADVERTENCIA_RETIRADA',
+        detalle=f"Advertencia #{advertencia.pk}. Total {total_anterior} → {perfil.advertencias}. Motivo: {motivo}",
+        ip_origen=_obtener_ip_cliente(request),
+    )
+    avisar_moderacion(perfil.usuario_id, 'Advertencia retirada', f"{advertencia.motivo}\n\nResolución: {motivo}")
+
+
+@login_required
+@_requerir_sesion_activa
+@require_POST
+def gestionar_advertencia_admin(request, advertencia_id):
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    referencia = get_object_or_404(Advertencia, pk=advertencia_id)
+    accion = request.POST.get('accion')
+    motivo = _limpiar_texto_invisible(request.POST.get('motivo', ''))
+    if accion not in ('retirar', 'aprobar', 'rechazar') or not 8 <= len(motivo) <= 500:
+        messages.error(request, 'Selecciona una acción y escribe un motivo de 8 a 500 caracteres.')
+        return redirect('ver_perfil_admin', user_id=referencia.usuario_id)
+
+    with transaction.atomic():
+        usuario = get_object_or_404(User.objects.select_for_update(), pk=referencia.usuario_id)
+        if usuario.is_superuser or usuario.pk == request.user.pk:
+            raise PermissionDenied
+        perfil = Perfil.objects.select_for_update().get(usuario=usuario)
+        advertencia = get_object_or_404(Advertencia.objects.select_for_update(), pk=advertencia_id)
+        if advertencia.fecha_retiro:
+            messages.info(request, 'Esta advertencia ya fue retirada.')
+            return redirect('ver_perfil_admin', user_id=usuario.pk)
+        if accion != 'retirar':
+            revision_id = request.POST.get('revision_id', '')
+            if not (revision_id.isascii() and revision_id.isdecimal() and len(revision_id) <= 18):
+                messages.error(request, 'La solicitud de revisión no es válida.')
+                return redirect('ver_perfil_admin', user_id=usuario.pk)
+            revision = advertencia.revisiones.select_for_update().filter(
+                pk=int(revision_id),
+                estado=RevisionAdvertencia.Estado.PENDIENTE,
+            ).first()
+            if not revision:
+                messages.info(request, 'Esa solicitud ya no está pendiente.')
+                return redirect('ver_perfil_admin', user_id=usuario.pk)
+            if accion == 'rechazar':
+                revision.estado = RevisionAdvertencia.Estado.RECHAZADA
+                revision.respuesta = motivo
+                revision.revisada_por = request.user
+                revision.fecha_resolucion = timezone.now()
+                revision.save(update_fields=['estado', 'respuesta', 'revisada_por', 'fecha_resolucion'])
+            AuditoriaAdmin.objects.create(
+                administrador=request.user, usuario_afectado=usuario, accion='REVISION_ADVERTENCIA',
+                detalle=f"Revisión #{revision.pk} de advertencia #{advertencia.pk}: {accion}. Motivo: {motivo}",
+                ip_origen=_obtener_ip_cliente(request),
+            )
+        if accion == 'rechazar':
+            avisar_moderacion(usuario.pk, 'Revisión de advertencia rechazada', motivo)
+            messages.success(request, 'La revisión fue rechazada. La advertencia sigue activa.')
+        else:
+            _retirar_advertencia(request, perfil, advertencia, motivo)
+            messages.success(request, 'La advertencia se retiró y el estudiante recibió un aviso.')
+    return redirect('ver_perfil_admin', user_id=usuario.pk)
+
+
+def _reactivar_usuario_moderado(request, usuario, perfil, motivo):
+    # Conserva la regla previa de reactivar con un máximo de dos advertencias.
+    exceso = max(0, perfil.advertencias - 2)
+    activas = Advertencia.objects.select_for_update().filter(usuario=usuario, fecha_retiro__isnull=True)
+    for advertencia in list(activas[:exceso]):
+        _retirar_advertencia(request, perfil, advertencia, f"Reactivación de cuenta. {motivo}"[:500])
+    usuario.is_active = True
+    usuario.save(update_fields=['is_active'])
+    perfil.esta_baneado = False
+    perfil.motivo_suspension = ''
+    perfil.marca_suspension = None
+    perfil.save(update_fields=['esta_baneado', 'motivo_suspension', 'marca_suspension'])
 
 
 @login_required
@@ -4406,40 +4451,56 @@ def cambiar_estado_usuario(request, user_id):
     if not request.user.is_superuser:
         raise PermissionDenied
 
-    motivo = _limpiar_texto_invisible(request.POST.get('motivo', ''))[:500]
+    accion = request.POST.get('accion')
+    motivo = _limpiar_texto_invisible(request.POST.get('motivo', ''))
+    if accion not in ('suspender', 'reactivar') or not 8 <= len(motivo) <= 500:
+        messages.error(request, 'Selecciona una acción y escribe un motivo de 8 a 500 caracteres.')
+        return redirect('gestion_usuarios')
 
     with transaction.atomic():
-        _prebloquear_compromisos_usuario(user_id)
+        if accion == 'suspender':
+            _prebloquear_compromisos_usuario(user_id)
         usuario = get_object_or_404(User.objects.select_for_update(), id=user_id)
-        if usuario.id == request.user.id or usuario.is_superuser:
-            messages.error(request, 'No puedes suspender o modificar el estado de una cuenta superadministradora.')
+        if usuario.id == request.user.id or usuario.is_superuser or not usuario.has_usable_password():
+            raise PermissionDenied
+        perfil, _ = Perfil.objects.get_or_create(usuario=usuario)
+        perfil = Perfil.objects.select_for_update().get(pk=perfil.pk)
+
+        if accion == 'suspender' and usuario.is_active and not perfil.esta_baneado:
+            perfil.iniciar_suspension(motivo)
+            _liberar_compromisos_por_suspension(usuario, actor=request.user)
+            codigo = 'SUSPENSION_USUARIO'
+            estado = 'suspendida'
+        elif accion == 'reactivar' and perfil.esta_baneado and not usuario.is_active:
+            marca_suspension = perfil.marca_suspension
+            _reactivar_usuario_moderado(request, usuario, perfil, motivo)
+            pendientes = usuario.apelaciones.filter(estado='pendiente', marca_suspension=marca_suspension)
+            apelaciones_ids = list(pendientes.values_list('id', flat=True))
+            pendientes.update(
+                estado='aprobada', respuesta_admin=motivo, revisado_por=request.user,
+                fecha_resolucion=timezone.now(),
+            )
+            for apelacion_id in apelaciones_ids:
+                transaction.on_commit(
+                    lambda pk=apelacion_id: _notificar_admin_reporte_cerrado('APELACION', pk), robust=True,
+                )
+            enviar_correo_moderacion(
+                usuario, 'Cuenta reactivada en RexMarket',
+                f"Tu cuenta fue reactivada.\n\nResolución: {motivo}\n\nYa puedes volver a iniciar sesión.",
+            )
+            codigo = 'REACTIVACION_USUARIO'
+            estado = 'reactivada'
+        else:
+            messages.info(request, 'La cuenta ya no está en el estado necesario para esa acción.')
             return redirect('gestion_usuarios')
 
-        usuario.is_active = not usuario.is_active
-        usuario.save(update_fields=['is_active'])
+        AuditoriaAdmin.objects.create(
+            administrador=request.user, usuario_afectado=usuario, accion=codigo,
+            detalle=f"Cuenta {usuario.username} {estado}. Motivo: {motivo}",
+            ip_origen=_obtener_ip_cliente(request),
+        )
 
-        perfil, _ = Perfil.objects.get_or_create(usuario=usuario)
-        perfil_lock = Perfil.objects.select_for_update().get(pk=perfil.pk)
-        perfil_lock.esta_baneado = not usuario.is_active
-        if usuario.is_active and perfil_lock.advertencias >= 3:
-            perfil_lock.advertencias = 2
-        perfil_lock.save(update_fields=['esta_baneado', 'advertencias'])
-        quedo_suspendido = not usuario.is_active
-
-        if quedo_suspendido:
-            _liberar_compromisos_por_suspension(usuario, actor=request.user)
-
-    estado = "activado" if not quedo_suspendido else "suspendido/baneado"
-    accion_cod = 'REACTIVACION_USUARIO' if not quedo_suspendido else 'SUSPENSION_USUARIO'
-    motivo_final = motivo or f"Cambio manual de estado a {estado}."
-
-    _registrar_auditoria(
-        request,
-        accion=accion_cod,
-        detalle=f"Cuenta {usuario.username} ({usuario.email}) marcada como {estado}. Motivo: {motivo_final}",
-        usuario_afectado=usuario
-    )
-    messages.success(request, f'El usuario {usuario.username} ha sido {estado}.')
+    messages.success(request, f'La cuenta de {usuario.username} quedó {estado}.')
     return redirect('gestion_usuarios')
 
 
@@ -4630,7 +4691,9 @@ def intervenir_pedido_admin(request, pedido_id):
             usuario_sancionado = User.objects.select_for_update().get(id=sancionado_id)
             perfil_sancionado, _ = Perfil.objects.get_or_create(usuario=usuario_sancionado)
             perfil_lock = Perfil.objects.select_for_update().get(pk=perfil_sancionado.pk)
-            perfil_lock.agregar_advertencia(motivo=f"Intervención en Pedido #{pedido.id}: {motivo}")
+            perfil_lock.agregar_advertencia(
+                motivo=f"Intervención en pedido #{pedido.id}: {motivo}"[:500], administrador=request.user,
+            )
             texto_sancion = f"Se sumó +1 advertencia a {usuario_sancionado.username} ({perfil_lock.advertencias}/3)."
             if perfil_lock.esta_baneado:
                 if usuario_sancionado.is_active:
@@ -5205,13 +5268,12 @@ def actualizar_estado_tracking(request, conversation_id):
             if lat_usr is None or lng_usr is None:
                 return JsonResponse({'error': 'Coordenadas GPS inválidas o fuera de rango.'}, status=400)
 
-            radio_maximo = _obtener_radio_checkin_pedido(pedido)
             dist_punto = calcular_distancia_metros(lat_ped, lng_ped, lat_usr, lng_usr)
-            if not math.isfinite(dist_punto) or dist_punto > radio_maximo:
+            if not math.isfinite(dist_punto) or dist_punto > RADIO_MAXIMO_CHECKIN_METROS:
                 return JsonResponse({
                     'error': (
-                        f'Aún estás a {int(dist_punto) if math.isfinite(dist_punto) else "?"}m del punto acordado. '
-                        f'Acércate a menos de {radio_maximo}m antes de confirmar llegada.'
+                        f'Acércate a {RADIO_MAXIMO_CHECKIN_METROS} metros o menos del punto acordado '
+                        'para confirmar tu llegada.'
                     )
                 }, status=400)
 
@@ -5433,25 +5495,28 @@ def validar_qr_entrega(request, conversation_id):
             }, status=400)
 
         lat_ped, lng_ped = _parsear_coordenadas(pedido.latitud, pedido.longitud)
-        if lat_ped is not None and lng_ped is not None:
-            if 'latitud' not in data or 'longitud' not in data:
-                return JsonResponse({
-                    'valido': False,
-                    'error': 'Debes mantener activa tu ubicación GPS en el punto de encuentro para validar el QR.'
-                }, status=400)
+        if lat_ped is None or lng_ped is None:
+            return JsonResponse({
+                'valido': False,
+                'error': 'El pedido no cuenta con coordenadas GPS válidas para el punto de encuentro.'
+            }, status=400)
 
-            lat_scan, lng_scan = _parsear_coordenadas(data.get('latitud'), data.get('longitud'))
-            if lat_scan is None or lng_scan is None:
-                return JsonResponse({'valido': False, 'error': 'Coordenadas GPS inválidas al escanear QR.'}, status=400)
+        if 'latitud' not in data or 'longitud' not in data:
+            return JsonResponse({
+                'valido': False,
+                'error': 'Debes mantener activa tu ubicación GPS en el punto de encuentro para validar el QR.'
+            }, status=400)
 
-            radio_maximo = _obtener_radio_checkin_pedido(pedido)
-            dist_scan = calcular_distancia_metros(lat_ped, lng_ped, lat_scan, lng_scan)
-            if not math.isfinite(dist_scan) or dist_scan > radio_maximo:
-                dist_txt = f"{int(dist_scan)}m" if math.isfinite(dist_scan) else "fuera de rango"
-                return JsonResponse({
-                    'valido': False,
-                    'error': f'Debes permanecer dentro del punto de encuentro ({dist_txt}, máximo {radio_maximo}m) para validar el QR.'
-                }, status=400)
+        lat_scan, lng_scan = _parsear_coordenadas(data.get('latitud'), data.get('longitud'))
+        if lat_scan is None or lng_scan is None:
+            return JsonResponse({'valido': False, 'error': 'Coordenadas GPS inválidas al escanear QR.'}, status=400)
+
+        dist_scan = calcular_distancia_metros(lat_ped, lng_ped, lat_scan, lng_scan)
+        if not math.isfinite(dist_scan) or dist_scan > RADIO_MAXIMO_CHECKIN_METROS:
+            return JsonResponse({
+                'valido': False,
+                'error': f'Debes estar a {RADIO_MAXIMO_CHECKIN_METROS} metros o menos del punto acordado para validar el QR.'
+            }, status=400)
 
         cache_key = f"qr_intentos_{pedido.id}_{request.user.id}"
         if cache.get(cache_key, 0) >= MAX_INTENTOS_QR:
@@ -5510,8 +5575,10 @@ def despachar_pedido_envio(request, conversation_id):
         return JsonResponse({'error': 'Formato JSON inválido.'}, status=400)
 
     codigo = _limpiar_texto_invisible(data.get('codigo_seguimiento', ''))[:100]
-    if len(codigo) < 4 or not re.match(r'^[A-Za-z0-9\-_./# ]+$', codigo):
-        return JsonResponse({'error': 'Ingresa un código de seguimiento válido (mínimo 4 caracteres alfanuméricos).'}, status=400)
+    if not re.fullmatch(r'(?=.*[A-Za-z0-9])[A-Za-z0-9_./# -]{4,100}', codigo):
+        return JsonResponse({
+            'error': 'Ingresa un código de seguimiento de al menos 4 caracteres que incluya una letra o un número.'
+        }, status=400)
 
     producto_pedido = getattr(conversation, 'producto', None)
 

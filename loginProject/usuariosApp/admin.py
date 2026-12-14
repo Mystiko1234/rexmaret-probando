@@ -20,6 +20,7 @@ class PerfilAdmin(admin.ModelAdmin):
     list_display = ('usuario', 'sede', 'comuna', 'advertencias', 'esta_baneado')
     list_filter = ('sede', 'esta_baneado')
     search_fields = ('usuario__username', 'usuario__email', 'comuna')
+    readonly_fields = ('advertencias', 'esta_baneado', 'motivo_suspension')
 
 
 @admin.register(Producto)
@@ -101,6 +102,7 @@ class VerificationCodeAdmin(admin.ModelAdmin):
 class PerfilInline(admin.StackedInline):
     model = Perfil
     can_delete = False
+    readonly_fields = ('advertencias', 'esta_baneado', 'motivo_suspension')
     verbose_name_plural = 'Perfil y Sede INACAP'
     min_num = 1
 
@@ -111,6 +113,12 @@ from django.contrib.auth.models import User
 
 class CustomUserAdmin(BaseUserAdmin):
     inlines = (PerfilInline,)
+
+    def get_readonly_fields(self, request, obj=None):
+        campos = super().get_readonly_fields(request, obj)
+        if obj is not None and not obj.is_staff and not obj.is_superuser:
+            return (*campos, 'is_active')
+        return campos
 
 
 

@@ -98,89 +98,68 @@ def confirmar_transaccion_webpay(
     expected_buy_order=None,
     expected_amount=None,
     expected_session_id=None,
+    solo_consultar=False,
 ):
-    """
-    Confirma el pago cuando Webpay retorna al comercio.
-    Retorna dict con {'aprobado': bool, 'detalle': str, 'authorization_code': str | None}.
-    """
+    """Confirma un retorno normal o consulta un intento anterior sin repetir el commit."""
     token_limpio = str(token_ws or '').strip()
+    pendiente = {
+        'estado': 'pendiente',
+        'aprobado': False,
+        'detalle': 'No se pudo determinar el estado de la transacción en Webpay.',
+        'authorization_code': None,
+    }
     if not token_limpio or len(token_limpio) > 128:
-        return {
-            'aprobado': False,
-            'detalle': 'Token de transacción inválido o ausente.',
-            'authorization_code': None,
-        }
+        return pendiente
 
     if es_modo_simulacion():
         if not SIM_TOKEN_RE.match(token_limpio):
-            return {
-                'aprobado': False,
-                'detalle': 'Token de simulación inválido.',
-                'authorization_code': None,
-            }
-        if resultado_simulado == 'aprobado':
-            return {
-                'aprobado': True,
-                'detalle': 'Pago aprobado en simulador Webpay Plus',
-                'authorization_code': f"SIM-{uuid.uuid4().hex[:6].upper()}",
-            }
+            return pendiente
+        if solo_consultar:
+            return {**pendiente, 'estado_webpay': 'INITIALIZED'}
+        aprobado = resultado_simulado == 'aprobado'
         return {
-            'aprobado': False,
-            'detalle': 'Transacción rechazada o anulada por el usuario',
-            'authorization_code': None,
+            'estado': 'aprobado' if aprobado else 'rechazado',
+            'aprobado': aprobado,
+            'detalle': 'Pago aprobado en el simulador' if aprobado else 'Pago rechazado en el simulador',
+            'authorization_code': f"SIM-{uuid.uuid4().hex[:6].upper()}" if aprobado else None,
         }
 
     try:
         tx = _obtener_transaccion_tbk()
-        response = tx.commit(token=token_limpio)
+        if solo_consultar:
+            response = tx.status(token=token_limpio)
+        else:
+            try:
+                response = tx.commit(token=token_limpio)
+            except Exception:
+                logger.warning('Commit Webpay sin respuesta (buy_order=%s); consultando estado.', expected_buy_order)
+                response = tx.status(token=token_limpio)
         if not isinstance(response, dict):
             raise ValueError("Respuesta inesperada de Webpay Plus al confirmar la transacción.")
 
-        status = response.get('status')
-        response_code = response.get('response_code')
-        buy_order_resp = response.get('buy_order')
-        session_id_resp = response.get('session_id')
-        amount_resp = response.get('amount')
-        auth_code = response.get('authorization_code')
+        if (
+            (expected_buy_order is not None and response.get('buy_order') != str(expected_buy_order).strip()[:26])
+            or (expected_session_id is not None and response.get('session_id') != str(expected_session_id).strip()[:61])
+            or (expected_amount is not None and float(response.get('amount')) != int(expected_amount))
+        ):
+            logger.error('Webpay devolvió datos que no coinciden con el pago (buy_order=%s).', expected_buy_order)
+            return pendiente
 
-        codigo_ok = (response_code is not None and int(response_code) == 0)
-        aprobado = (status == 'AUTHORIZED' and codigo_ok)
+        estado_webpay = response.get('status')
+        codigo = response.get('response_code')
+        if estado_webpay in ('AUTHORIZED', 'CAPTURED') and codigo in (0, '0'):
+            estado = 'aprobado'
+        elif estado_webpay in ('FAILED', 'REVERSED', 'NULLIFIED'):
+            estado = 'rechazado'
+        else:
+            return {**pendiente, 'estado_webpay': estado_webpay}
 
-        if aprobado and expected_buy_order is not None:
-            if str(buy_order_resp) != str(expected_buy_order).strip()[:26]:
-                logger.error(
-                    f"Discrepancia buy_order Webpay: esperado={expected_buy_order}, recibido={buy_order_resp}"
-                )
-                aprobado = False
-
-        if aprobado and expected_session_id is not None:
-            if str(session_id_resp) != str(expected_session_id).strip()[:61]:
-                logger.error(
-                    f"Discrepancia session_id Webpay: esperado={expected_session_id}, recibido={session_id_resp}"
-                )
-                aprobado = False
-
-        if aprobado and expected_amount is not None:
-            monto_resp_int = int(round(float(amount_resp))) if amount_resp is not None else 0
-            monto_esp_int = int(round(float(expected_amount)))
-            if monto_resp_int != monto_esp_int:
-                logger.error(
-                    f"Discrepancia monto Webpay: esperado={monto_esp_int}, recibido={amount_resp}"
-                )
-                aprobado = False
-
-        logger.info(
-            f"Webpay commit buy_order={buy_order_resp} status={status} code={response_code} auth={auth_code}"
-        )
         return {
-            'aprobado': aprobado,
-            'detalle': f"Estado Webpay: {status} (Código {response_code})",
-            'authorization_code': auth_code,
+            'estado': estado,
+            'aprobado': estado == 'aprobado',
+            'detalle': f"Estado Webpay: {estado_webpay} (Código {codigo})",
+            'authorization_code': response.get('authorization_code'),
         }
-    except Exception:
-        logger.exception(f"Error al confirmar transacción en Transbank (token={token_limpio[:10]}...)")
-        return {
-            'aprobado': False,
-            'detalle': 'Error de comunicación al validar la transacción con Transbank.',
-            'authorization_code': None,
-        }
+    except Exception as exc:
+        logger.error('Error consultando Webpay (buy_order=%s, tipo=%s).', expected_buy_order, type(exc).__name__)
+        return pendiente

@@ -79,6 +79,22 @@
         </div>
     </div>
 
+    <section class="card shadow-sm border-0 mb-4" id="revisiones-advertencias">
+        <div class="card-body">
+            <h2 class="h5">Revisiones de advertencias <span class="badge bg-secondary">{{ revisiones_advertencias|length }}</span></h2>
+            {% for revision in revisiones_advertencias %}
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 border-top py-2">
+                <div>{{ revision.advertencia.usuario.get_full_name|default:revision.advertencia.usuario.username }}
+                    <span class="text-muted small">· Advertencia #{{ revision.advertencia_id }} · {{ revision.fecha_creacion|date:"d/m/Y" }}</span>
+                </div>
+                <a class="btn btn-sm btn-outline-primary" href="{% url 'ver_perfil_admin' revision.advertencia.usuario_id %}#advertencia-admin-{{ revision.advertencia_id }}">Revisar solicitud</a>
+            </div>
+            {% empty %}
+            <p class="mb-0 text-muted">No hay revisiones de advertencias pendientes.</p>
+            {% endfor %}
+        </div>
+    </section>
+
     <!-- BANDEJA 1: APELACIONES DE SUSPENSIÓN -->
     <div class="d-flex justify-content-between align-items-center mb-3">
         <h4 class="text-warning fw-bold mb-0">
@@ -448,13 +464,13 @@
                     <div class="modal-body">
                         <p class="mb-2">Vas a suspender el acceso de <strong>{{ usuario.first_name }} {{ usuario.last_name }}</strong> ({{ usuario.username }}).</p>
                         <div class="mb-2">
-                            <label class="form-label small fw-bold">Motivo de suspensión (quedará en la Bitácora de Auditoría):</label>
-                            <textarea name="motivo" class="form-control" rows="2" required placeholder="Ej: Reincidencia en incumplimiento de entregas o reportes confirmados..."></textarea>
+                            <label class="form-label small fw-bold" for="motivo-suspender-{{ usuario.id }}">Motivo visible para el estudiante</label>
+                            <textarea id="motivo-suspender-{{ usuario.id }}" name="motivo" class="form-control" rows="2" minlength="8" maxlength="500" required></textarea>
                         </div>
                     </div>
                     <div class="modal-footer border-0">
                         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
-                        <button type="submit" class="btn btn-warning fw-bold">Confirmar Suspensión</button>
+                        <button type="submit" name="accion" value="suspender" class="btn btn-warning fw-bold">Confirmar Suspensión</button>
                     </div>
                 </form>
             </div>
@@ -477,13 +493,13 @@
                     <div class="modal-body">
                         <p class="mb-2">¿Confirmas restaurar el acceso de <strong>{{ usuario.first_name }} {{ usuario.last_name }}</strong> ({{ usuario.username }})?</p>
                         <div class="mb-2">
-                            <label class="form-label small fw-bold">Respaldo / Motivo de reactivación (Bitácora de Auditoría):</label>
-                            <textarea name="motivo" class="form-control" rows="2" required placeholder="Ej: Apelación revisada y aceptada por administración..."></textarea>
+                            <label class="form-label small fw-bold" for="motivo-reactivar-{{ usuario.id }}">Motivo visible para el estudiante</label>
+                            <textarea id="motivo-reactivar-{{ usuario.id }}" name="motivo" class="form-control" rows="2" minlength="8" maxlength="500" required></textarea>
                         </div>
                     </div>
                     <div class="modal-footer border-0">
                         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
-                        <button type="submit" class="btn btn-success fw-bold">Restaurar Acceso</button>
+                        <button type="submit" name="accion" value="reactivar" class="btn btn-success fw-bold">Restaurar Acceso</button>
                     </div>
                 </form>
             </div>
@@ -696,6 +712,8 @@
                     mostrarToastAlerta('Nuevo Reporte de Comentario', `En: ${r.producto_nombre}`, r.motivo, "{% url 'reportes_comentarios' %}", 'bg-primary text-white');
                 } else if (cat === 'APELACION') {
                     mostrarToastAlerta('Nueva Apelación de Cuenta', `${r.usuario_nombre} (${r.usuario_rut})`, r.motivo, "{% url 'gestion_usuarios' %}", 'bg-warning text-dark');
+                } else if (cat === 'REVISION_ADVERTENCIA') {
+                    mostrarToastAlerta('Nueva revisión de advertencia', 'Gestión de usuarios', 'Hay una solicitud por revisar.', "{% url 'gestion_usuarios' %}#revisiones-advertencias", 'bg-warning text-dark');
                 } else if (cat === 'ELIMINACION') {
                     mostrarToastAlerta('Solicitud de Eliminación de Cuenta', `${r.usuario_nombre} (${r.usuario_rut})`, r.motivo, "{% url 'gestion_usuarios' %}", 'bg-danger text-white');
                     agregarSolicitudEliminacionEnVivo(r);

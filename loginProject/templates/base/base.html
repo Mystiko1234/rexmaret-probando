@@ -116,6 +116,15 @@
                     </li>
                     
                     {% if user.is_authenticated %}
+                        {% if not user.is_staff and not user.is_superuser %}
+                        <li class="nav-item">
+                            <a href="{% url 'avisos_moderacion' %}" class="nav-link text-white px-3 px-lg-2" aria-label="Avisos de moderación">
+                                <i class="bi bi-bell-fill fs-5" aria-hidden="true"></i>
+                                <span class="d-lg-none ms-2">Avisos de moderación</span>
+                                <span id="aviso-moderacion-pendiente" class="badge rounded-pill bg-warning text-dark {% if not tiene_avisos_moderacion %}d-none{% endif %}" aria-live="polite">Nuevo</span>
+                            </a>
+                        </li>
+                        {% endif %}
                         <!-- Perfil / Dropdown Usuario -->
                         <li class="nav-item dropdown">
                             <a class="nav-link text-white dropdown-toggle d-flex align-items-center justify-content-between justify-content-lg-start px-3 px-lg-0 py-2 py-lg-0 rounded-3 mobile-nav-row hover-lift" href="#" data-bs-toggle="dropdown">
@@ -324,18 +333,20 @@
 
     notiSocket.onmessage = function(e) {
         const data = JSON.parse(e.data);
+        if (data.type === 'aviso_moderacion') {
+            document.getElementById('aviso-moderacion-pendiente')?.classList.remove('d-none');
+            return;
+        }
 
         // --- CAPTURA DE EVENTO DE BANEO EN TIEMPO REAL ---
         if (data.type === 'user_banned') {
-            const mensajeError = data.message || 'Has sido baneado. Para cualquier información envía un correo a: oficialrexmarket@gmail.com';
+            const mensajeError = 'Tu cuenta fue suspendida. Puedes consultar el motivo y apelar desde el inicio de sesión.';
 
             if (typeof Swal !== 'undefined') {
                 Swal.fire({
                     icon: 'error',
                     title: 'Cuenta Suspendida 🚫',
-                    html: `<p>Has sido baneado del sistema por violar las normas de la comunidad.</p>
-                           <p>Para cualquier información o apelar tu caso, envía un correo a:</p>
-                           <a href="mailto:oficialrexmarket@gmail.com" style="font-weight: bold; color: #d33;">oficialrexmarket@gmail.com</a>`,
+                    text: mensajeError,
                     allowOutsideClick: false,
                     allowEscapeKey: false,
                     confirmButtonText: 'Ir al Login',
