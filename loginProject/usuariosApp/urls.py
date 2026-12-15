@@ -65,6 +65,7 @@ urlpatterns = [
     path('pago-comision/retorno/', views.retorno_pago_comision, name='retorno_pago_comision'),
     path('editar/<int:pk>/', views.editar_producto, name='editar_producto'),
     path('eliminar/<int:pk>/', views.eliminar_producto, name='eliminar_producto'),
+    path('producto/<int:pk>/eliminar-sin-publicar/', views.eliminar_producto_sin_publicar, name='eliminar_producto_sin_publicar'),
     path('producto/<int:producto_id>/', views.detalle_producto, name='detalle_producto'),
     path('producto/<int:producto_id>/marcar-vendido/', views.marcar_producto_vendido, name='marcar_producto_vendido'),
     path('destacar/<int:producto_id>/', views.destacar_producto, name='destacar_producto'),

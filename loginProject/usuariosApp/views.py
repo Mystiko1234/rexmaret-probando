@@ -97,6 +97,7 @@ BUY_ORDER_COMISION_RE = re.compile(r'^RXM-\d+-[A-F0-9]{8}$')
 BUY_ORDER_DESTACADO_RE = re.compile(r'^RXM-DST-\d+-[137]D-[A-F0-9]{8}$')
 WEBPAY_PLAZO_INTENTO = timedelta(minutes=20)  # Margen antes de reemplazar un intento que aún figura INITIALIZED.
 WEBPAY_PLAZO_INICIO = timedelta(minutes=2)   # Recuperación si la creación se interrumpió antes de guardar el token.
+WEBPAY_REINTENTO_COMISION = timedelta(minutes=1)
 INVISIBLE_UNICODE_RE = re.compile(r'[\u00ad\u200b-\u200f\u2060\ufeff]')
 
 MENSAJE_TRACKING_CAMINO = '🚶 Voy en camino al punto de encuentro.'
@@ -1863,9 +1864,9 @@ def lista_productos(request):
     })
 
 
-def _revisar_intentos_webpay(pagos):
+def _revisar_intentos_webpay(pagos, plazo_intento=WEBPAY_PLAZO_INTENTO):
     """Consulta los intentos anteriores y solo descarta resultados concluyentes."""
-    limite_intento = timezone.now() - WEBPAY_PLAZO_INTENTO
+    limite_intento = timezone.now() - plazo_intento
     rechazados = []
     for pago in pagos.exclude(token_ws__isnull=True).exclude(token_ws='').order_by('-id'):
         resultado = confirmar_transaccion_webpay(
@@ -1878,17 +1879,18 @@ def _revisar_intentos_webpay(pagos):
         if resultado['aprobado']:
             return pago, resultado, rechazados
         if resultado['estado'] == 'rechazado' or (
-            resultado.get('estado_webpay') == 'INITIALIZED' and pago.fecha_creacion <= limite_intento
+            pago.estado == 'pendiente' and resultado.get('estado_webpay') == 'INITIALIZED'
+            and pago.fecha_creacion <= limite_intento
         ):
             rechazados.append(pago.id)
     return None, None, rechazados
 
 
-def _hay_intento_webpay_pendiente(pagos):
+def _hay_intento_webpay_pendiente(pagos, plazo_inicio=WEBPAY_PLAZO_INICIO):
     """Se usa con el producto bloqueado, antes de generar otra orden de compra."""
     pagos.filter(
         Q(token_ws__isnull=True) | Q(token_ws=''),
-        fecha_creacion__lte=timezone.now() - WEBPAY_PLAZO_INICIO,
+        fecha_creacion__lte=timezone.now() - plazo_inicio,
     ).update(estado='rechazado')
     return pagos.exists()
 
@@ -1917,8 +1919,7 @@ def _procesar_inicio_webpay(request, pago, return_view_name, error_redirect, men
         )
     except Exception:
         logger.exception("Error iniciando transacción Webpay (buy_order=%s)", getattr(pago, 'buy_order', '?'))
-        pago.estado = 'rechazado'
-        pago.save(update_fields=['estado'])
+        type(pago).objects.filter(pk=pago.pk, estado='pendiente').update(estado='rechazado')
         messages.error(request, mensaje_error)
         return error_redirect()
 
@@ -2023,12 +2024,15 @@ def reintentar_pago_comision(request, producto_id):
         messages.info(request, 'La comisión de este producto ya fue pagada.')
         return redirect('detalle_producto', producto_id=producto_ref.id)
 
-    pendientes = PagoComision.objects.filter(
-        producto=producto_ref,
-        vendedor=request.user,
-        estado='pendiente',
-    )
-    pago_aprobado_previo, resultado_aprobado_previo, rechazados = _revisar_intentos_webpay(pendientes)
+    pagos = PagoComision.objects.filter(producto=producto_ref, vendedor=request.user)
+    pendientes = pagos.filter(estado='pendiente')
+    verificando = pagos.filter(estado='verificando')
+    pago_aprobado_previo, resultado_aprobado_previo, fallidos = _revisar_intentos_webpay(verificando)
+    rechazados = []
+    if pago_aprobado_previo is None:
+        pago_aprobado_previo, resultado_aprobado_previo, rechazados = _revisar_intentos_webpay(
+            pendientes, plazo_intento=WEBPAY_REINTENTO_COMISION,
+        )
 
     with transaction.atomic():
         producto = get_object_or_404(
@@ -2036,12 +2040,15 @@ def reintentar_pago_comision(request, producto_id):
             id=producto_id,
             vendedor=request.user
         )
+        # Conservar el estado consultado en el filtro por si llegó un retorno durante la consulta.
+        if fallidos:
+            verificando.filter(id__in=fallidos).update(estado='rechazado')
         if rechazados:
             pendientes.filter(id__in=rechazados).update(estado='rechazado')
 
         if pago_aprobado_previo is not None:
             pago_prev_lock = PagoComision.objects.select_for_update().get(id=pago_aprobado_previo.id)
-            if pago_prev_lock.estado == 'pendiente':
+            if pago_prev_lock.estado in ('pendiente', 'verificando'):
                 pago_prev_lock.estado = 'pagado'
                 pago_prev_lock.fecha_pago = timezone.now()
                 pago_prev_lock.codigo_autorizacion = resultado_aprobado_previo.get('authorization_code')
@@ -2080,8 +2087,12 @@ def reintentar_pago_comision(request, producto_id):
             messages.info(request, 'La comisión de este producto ya fue pagada.')
             return redirect('detalle_producto', producto_id=producto.id)
 
-        if _hay_intento_webpay_pendiente(pendientes):
-            messages.info(request, 'Hay un pago en curso o por verificar. Si cerraste Webpay, reintenta en unos minutos.')
+        if verificando.exists():
+            messages.info(request, 'Webpay aún no confirma el resultado. Vuelve a consultar desde tu perfil.')
+            return redirect('profile')
+
+        if _hay_intento_webpay_pendiente(pendientes, WEBPAY_REINTENTO_COMISION):
+            messages.info(request, 'Pago pendiente de verificación. Si cerraste Webpay, reintenta un minuto después de iniciar el pago.')
             return redirect('profile')
 
         monto_producto = producto.precio_numerico
@@ -2164,7 +2175,10 @@ def retorno_pago_comision(request):
             messages.warning(request, 'La sesión en Webpay se interrumpió. Revisa el estado del pago en tu perfil.')
             return redirect('profile')
     else:
-        pago_inicial = get_object_or_404(PagoComision, token_ws=token_ws)
+        pago_inicial = PagoComision.objects.filter(token_ws=token_ws).first()
+        if pago_inicial is None:
+            messages.warning(request, 'Este intento de pago ya no está disponible.')
+            return redirect('profile')
 
     if modo_sim and pago_inicial.vendedor_id != request.user.id:
         raise PermissionDenied
@@ -2173,9 +2187,29 @@ def retorno_pago_comision(request):
         messages.info(request, 'Esta publicación ya se encuentra pagada y activa.')
         return redirect('detalle_producto', producto_id=pago_inicial.producto_id)
 
+    if pago_inicial.estado == 'verificando':
+        messages.info(request, 'El pago ya se está verificando. Revisa su estado desde tu perfil.')
+        return redirect('profile')
+
     if pago_inicial.estado != 'pendiente':
         messages.warning(request, 'Esta sesión de pago ya fue procesada anteriormente.')
         return redirect('profile')
+
+    if not retorno_interrumpido:
+        # Reservar la confirmación antes de contactar a Webpay. Un retorno tardío
+        # no puede confirmar una orden reemplazada ni repetir un cobro en curso.
+        with transaction.atomic():
+            producto = Producto.objects.select_for_update().filter(pk=pago_inicial.producto_id).first()
+            if producto is None:
+                messages.warning(request, 'Esta publicación ya fue eliminada.')
+                return redirect('profile')
+            pagos = PagoComision.objects.filter(producto=producto)
+            if producto.comision_pagada or pagos.filter(estado__in=('pagado', 'verificando')).exists():
+                messages.info(request, 'Esta comisión ya se pagó o se está verificando.')
+                return redirect('profile')
+            if not pagos.filter(pk=pago_inicial.pk, estado='pendiente').update(estado='verificando'):
+                messages.info(request, 'Este intento de pago ya no está activo.')
+                return redirect('profile')
 
     resultado = confirmar_transaccion_webpay(
         pago_inicial.token_ws,
@@ -2187,15 +2221,28 @@ def retorno_pago_comision(request):
     )
 
     with transaction.atomic():
-        producto = Producto.objects.select_for_update().get(id=pago_inicial.producto_id)
+        producto = Producto.objects.select_for_update().filter(pk=pago_inicial.producto_id).first()
+        if producto is None:
+            messages.warning(request, 'Esta publicación ya fue eliminada.')
+            return redirect('profile')
         pago = get_object_or_404(PagoComision.objects.select_for_update(), id=pago_inicial.id)
 
         if pago.estado == 'pagado':
             messages.info(request, 'Esta publicación ya se encuentra pagada y activa.')
             return redirect('detalle_producto', producto_id=producto.id)
 
-        if pago.estado != 'pendiente':
+        estado_esperado = 'pendiente' if retorno_interrumpido else 'verificando'
+        if pago.estado != estado_esperado:
             messages.warning(request, 'Esta sesión de pago ya fue procesada anteriormente.')
+            return redirect('profile')
+
+        # Cancelar devuelve los tres datos TBK sin token_ws. Una recuperación
+        # con ambos tokens o una consulta incierta no confirma la cancelación.
+        if (tbk_token and tbk_id_sesion and not token_ws
+                and resultado.get('estado_webpay') == 'INITIALIZED'):
+            pago.estado = 'rechazado'
+            pago.save(update_fields=['estado'])
+            messages.info(request, 'Cancelaste el pago. Puedes volver a pagar desde tu perfil.')
             return redirect('profile')
 
         if resultado['estado'] == 'pendiente':
@@ -2888,6 +2935,38 @@ def editar_producto(request, pk):
         'precio_original': precio_original,
         'precio_actual_num': precio_actual_num,
     })
+
+
+@login_required
+@require_POST
+def eliminar_producto_sin_publicar(request, pk):
+    """Borra definitivamente un producto del vendedor que nunca llegó al catálogo."""
+    if not _usuario_habilitado_operar(request.user):
+        raise PermissionDenied
+
+    with transaction.atomic():
+        # El retorno de Webpay toma el mismo bloqueo antes de iniciar el cobro.
+        producto = get_object_or_404(
+            Producto.objects.select_for_update(), pk=pk, vendedor=request.user,
+        )
+        if producto.activo or producto.comision_pagada or producto.vendido or producto.reservado:
+            messages.error(request, 'Solo puedes borrar definitivamente productos sin publicar.')
+            return redirect('profile')
+
+        if producto.pagos_comision.exclude(estado__in=('pendiente', 'rechazado')).exists():
+            messages.error(request, 'No puedes borrar una publicación con un pago aprobado o en verificación.')
+            return redirect('profile')
+
+        if (producto.conversaciones.exists() or producto.reportes.exists()
+                or producto.comentarios.exists() or producto.pagos_destacado.exists()
+                or producto.favoritos.exists()):
+            messages.error(request, 'No puedes borrar definitivamente una publicación que ya tiene actividad.')
+            return redirect('profile')
+
+        producto.delete()
+
+    messages.success(request, f'La publicación "{producto.nombre}" se eliminó definitivamente.')
+    return redirect('profile')
 
 
 @login_required

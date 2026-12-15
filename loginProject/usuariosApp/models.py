@@ -552,6 +552,7 @@ def crear_perfil_usuario(sender, instance, created, **kwargs):
 class PagoComision(models.Model):
     ESTADOS_PAGO = (
         ('pendiente', 'Pendiente'),
+        ('verificando', 'Verificando pago'),
         ('pagado', 'Pagado'),
         ('rechazado', 'Rechazado'),
     )

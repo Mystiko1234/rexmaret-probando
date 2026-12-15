@@ -347,11 +347,20 @@ Mi Perfil y Seguimiento | RexMarket
                             {% endif %}
                           </td>
                           <td class="text-end">
-                            {% if not prod.comision_pagada and not prod.vendido and not prod.cancelado %}
-                              <form method="post" action="{% url 'reintentar_pago_comision' prod.id %}" class="d-inline">
+                            {% if not prod.activo and not prod.comision_pagada and not prod.vendido and not prod.reservado %}
+                              {% if not prod.cancelado %}
+                                <form method="post" action="{% url 'reintentar_pago_comision' prod.id %}" class="d-inline">
+                                  {% csrf_token %}
+                                  <button type="submit" class="btn btn-sm btn-warning fw-bold">
+                                    <i class="bi bi-credit-card me-1"></i>Pagar 2%
+                                  </button>
+                                </form>
+                              {% endif %}
+                              <form method="post" action="{% url 'eliminar_producto_sin_publicar' prod.pk %}" class="d-inline"
+                                    onsubmit="return confirm('¿Eliminar esta publicación definitivamente? Esta acción no se puede deshacer.');">
                                 {% csrf_token %}
-                                <button type="submit" class="btn btn-sm btn-warning fw-bold">
-                                  <i class="bi bi-credit-card me-1"></i>Pagar 2%
+                                <button type="submit" class="btn btn-sm btn-danger fw-bold">
+                                  <i class="bi bi-trash me-1"></i>Eliminar
                                 </button>
                               </form>
                             {% else %}
