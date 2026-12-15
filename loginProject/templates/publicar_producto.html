@@ -6,6 +6,15 @@
 
 {% block contenido %}
 <style>
+    .card.publicar-producto:hover {
+        transform: none;
+    }
+
+    #vista-imagen {
+        max-height: 240px;
+        object-fit: contain;
+    }
+
     .django-form input[type="text"],
     .django-form input[type="number"],
     .django-form select,
@@ -93,14 +102,14 @@
     }
 </style>
 
-<div class="container py-5">
+<div class="container px-0 py-2 py-md-4">
     <div class="row justify-content-center">
         <div class="col-lg-7 col-md-9">
-            <div class="card shadow-lg border-0 rounded-4">
+            <div class="card publicar-producto shadow-lg border-0 rounded-4">
                 
-                <div class="card-header text-center text-white py-4 rounded-top-4" style="background: linear-gradient(135deg, #ff8c00, #ff5722);">
-                    <h2 class="mb-1 fw-bold">Publicar Nuevo Producto</h2>
-                    <p class="mb-0 text-white-50 small">Sube los detalles y paga la comisión de publicación (2%) vía Webpay</p>
+                <div class="card-header text-center text-dark py-4 rounded-top-4" style="background: linear-gradient(135deg, #ffa726, #ff792e);">
+                    <h2 class="mb-1 fw-bold">Publicar producto</h2>
+                    <p class="mb-0">Comisión del 2% del precio, con un mínimo de <strong>$50</strong>.</p>
                 </div>
                 
                 <div class="card-body p-4 p-md-5 bg-white django-form">
@@ -134,13 +143,22 @@
                                     </label>
                                     {{ field }}
 
-                                    {% if field.name == 'precio' %}
-                                        <div class="alert alert-warning py-2 px-3 small border-warning-subtle rounded-3 mt-2 mb-0">
-                                            <i class="bi bi-info-circle-fill me-1"></i>
-                                            <strong>Importante:</strong> Una vez publicado el producto, <strong>no podrás subir su precio</strong> (debido al pago de comisión del 2%); solo podrás editarlo para <strong>rebajar su valor</strong>.
+                                    {% if field.name == 'descripcion' %}
+                                        <div class="form-text d-flex justify-content-between flex-wrap gap-1">
+                                            <span id="ayuda-descripcion">Entre 10 y 2.000 caracteres.</span>
+                                            <span id="contador-descripcion" hidden></span>
                                         </div>
+                                    {% elif field.name == 'precio' %}
+                                        <div id="ayuda-precio" class="form-text">
+                                            Máximo $50.000.000. Una vez publicado, solo podrás <strong>rebajar el precio</strong>.
+                                        </div>
+                                        <div id="error-precio" class="text-danger small mt-1" role="alert" hidden></div>
+                                    {% elif field.name == 'imagen' %}
+                                        <div id="ayuda-imagen" class="form-text">{{ field.help_text }}</div>
+                                        <div id="error-imagen" class="text-danger small mt-1" role="alert" hidden></div>
+                                        <img id="vista-imagen" class="w-100 mt-3 rounded-3 bg-light" alt="Vista previa del producto" hidden>
                                     {% elif field.help_text %}
-                                        <small class="text-muted d-block mt-1"><i class="bi bi-lock-fill me-1"></i>{{ field.help_text }}</small>
+                                        <small id="{{ field.auto_id }}_helptext" class="text-muted d-block mt-1"><i class="bi bi-lock-fill me-1"></i>{{ field.help_text }}</small>
                                     {% endif %}
 
                                     {% for error in field.errors %}
@@ -152,16 +170,17 @@
 
                         <!-- Resumen en vivo de Comisión Transbank (2%) -->
                         <div class="alert alert-light border border-warning rounded-4 p-3 mb-4 shadow-sm">
-                            <div class="d-flex justify-content-between align-items-center mb-1">
-                                <span class="fw-bold text-dark"><i class="bi bi-credit-card-2-front-fill text-warning me-2"></i>Cargo por publicación (2%)</span>
+                            <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
+                                <span class="fw-bold text-dark"><i class="bi bi-credit-card-2-front-fill text-warning me-2"></i>Comisión de publicación</span>
                                 <span class="badge bg-dark">Webpay Plus</span>
                             </div>
-                            <div class="d-flex justify-content-between text-muted small">
-                                <span>Precio ingresado:</span>
+                            <div class="d-flex justify-content-between gap-2 text-muted small">
+                                <span>Precio del producto</span>
                                 <span id="resumen-precio">$0</span>
                             </div>
-                            <div class="d-flex justify-content-between fw-bold text-success fs-5 mt-1 pt-1 border-top">
-                                <span>Total comisión a pagar hoy:</span>
+                            <div class="small text-muted">2% del precio · Mínimo $50</div>
+                            <div class="d-flex justify-content-between flex-wrap gap-2 fw-bold text-success fs-5 mt-2 pt-2 border-top" aria-live="polite" aria-atomic="true">
+                                <span>Total a pagar</span>
                                 <span id="resumen-comision">$50</span>
                             </div>
                         </div>
@@ -169,7 +188,7 @@
                         <div class="d-flex flex-column flex-sm-row gap-3">
                             <a href="{% url 'home' %}" class="btn btn-outline-secondary btn-lg flex-fill rounded-3">Cancelar</a>
                             <button type="submit" class="btn btn-success btn-lg flex-fill fw-bold shadow-sm rounded-3">
-                                <i class="bi bi-shield-lock-fill me-1"></i>Pagar 2% y Publicar
+                                <i class="bi bi-shield-lock-fill me-1"></i>Pagar y publicar
                             </button>
                         </div>
                     </form>
@@ -180,29 +199,120 @@
 </div>
 
 <script>
-    const inputPrecio = document.getElementById('id_precio');
-    const resumenPrecio = document.getElementById('resumen-precio');
-    const resumenComision = document.getElementById('resumen-comision');
+(() => {
+    const nombre = document.getElementById('id_nombre');
+    const descripcion = document.getElementById('id_descripcion');
+    const contador = document.getElementById('contador-descripcion');
+    const precio = document.getElementById('id_precio');
+    const imagen = document.getElementById('id_imagen');
+    const vista = document.getElementById('vista-imagen');
+    const formato = new Intl.NumberFormat('es-CL');
 
-    function actualizarCalculoComision() {
-        if (!inputPrecio) return;
-        let soloDigitos = inputPrecio.value.replace(/\D/g, '');
-        let numero = parseInt(soloDigitos || '0', 10);
-        let comision = numero > 0 ? Math.max(50, Math.round(numero * 0.02)) : 50;
-
-        resumenPrecio.textContent = '$' + numero.toLocaleString('es-CL');
-        resumenComision.textContent = '$' + comision.toLocaleString('es-CL');
+    function actualizarTexto(campo) {
+        const patron = campo === nombre
+            ? /^\s*[a-záéíóúüñ]/
+            : /(^|[.!?]\s|\n)[ \t¿¡"«“(]*[a-záéíóúüñ]/g;
+        const texto = campo.value.replace(patron, inicio => inicio.toUpperCase());
+        if (texto !== campo.value) {
+            const { selectionStart, selectionEnd, selectionDirection } = campo;
+            campo.value = texto;
+            campo.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+        }
+        if (campo === descripcion) {
+            contador.hidden = false;
+            contador.textContent = formato.format(texto.length) + ' / ' + formato.format(campo.maxLength);
+        }
     }
 
-    if (inputPrecio) {
-        inputPrecio.setAttribute('inputmode', 'numeric');
-        inputPrecio.addEventListener('input', function() {
-            let valor = this.value.replace(/[^\d]/g, '').replace(/^0+/, '').slice(0, 9);
-            valor = valor.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-            this.value = valor;
-            actualizarCalculoComision();
+    for (const campo of [nombre, descripcion]) {
+        campo.addEventListener('input', evento => {
+            if (!evento.isComposing) actualizarTexto(campo);
         });
-        actualizarCalculoComision();
+        campo.addEventListener('compositionend', () => actualizarTexto(campo));
+        actualizarTexto(campo);
     }
+
+    function validar(campo, mensaje) {
+        const aviso = document.getElementById('error-' + campo.name);
+        campo.setCustomValidity(mensaje);
+        campo.classList.toggle('is-invalid', Boolean(mensaje));
+        aviso.textContent = mensaje;
+        aviso.hidden = !mensaje;
+    }
+
+    function calcularComision(monto) {
+        // Igual que round() en el servidor, los medios pesos se redondean al entero par.
+        const cargo = monto * 0.02;
+        const entero = Math.floor(cargo);
+        const redondeado = cargo - entero === 0.5 ? entero + entero % 2 : Math.round(cargo);
+        return Math.max(50, redondeado);
+    }
+
+    let ultimoPrecio = '';
+
+    precio.addEventListener('beforeinput', evento => {
+        if (evento.inputType === 'insertText' && evento.data && /\D/.test(evento.data)) {
+            evento.preventDefault();
+        }
+    });
+
+    function actualizarPrecio(evento) {
+        const entrada = precio.value.trim();
+        const esPegado = evento?.inputType === 'insertFromPaste' || evento?.inputType === 'insertFromDrop';
+        // Evita convertir un monto pegado con decimales o texto en otro precio.
+        const patron = esPegado || !evento ? /^\$?\s*(\d+|\d{1,3}([.,]\d{3})+)$/ : /^[\d.]+$/;
+        if (entrada && !patron.test(entrada)) {
+            precio.value = ultimoPrecio;
+            return;
+        }
+        const digitos = entrada.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+        const monto = Number(digitos);
+        const maximo = Number(precio.dataset.max);
+        let error = '';
+        if (monto > maximo) {
+            error = 'El precio no puede superar los $' + formato.format(maximo) + '.';
+        } else if (digitos && !monto) {
+            error = 'El precio debe ser mayor a $0.';
+        }
+        const valor = digitos.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+        if (precio.value !== valor) {
+            let pendientes = precio.value.slice(precio.selectionStart).replace(/\D/g, '').length;
+            precio.value = valor;
+            let pos = valor.length;
+            while (pos && pendientes) {
+                if (valor[--pos] !== '.') pendientes--;
+            }
+            precio.setSelectionRange(pos, pos);
+        }
+        ultimoPrecio = valor;
+        validar(precio, error);
+        document.getElementById('resumen-precio').textContent = error ? '—' : '$' + formato.format(monto);
+        document.getElementById('resumen-comision').textContent = error ? '—' : '$' + formato.format(calcularComision(monto));
+    }
+
+    precio.addEventListener('input', actualizarPrecio);
+    actualizarPrecio();
+
+    imagen.addEventListener('change', () => {
+        if (vista.src) URL.revokeObjectURL(vista.src);
+        vista.hidden = true;
+        vista.removeAttribute('src');
+        validar(imagen, '');
+        const archivo = imagen.files[0];
+        if (!archivo) return;
+        if (archivo.size > Number(imagen.dataset.maxBytes)) {
+            validar(imagen, 'La imagen supera el límite de 5 MB.');
+        } else if (archivo.type && !imagen.accept.split(',').includes(archivo.type)) {
+            validar(imagen, 'Selecciona una imagen JPG, PNG o WebP.');
+        } else {
+            vista.src = URL.createObjectURL(archivo);
+            vista.hidden = false;
+        }
+    });
+    vista.addEventListener('error', () => {
+        vista.hidden = true;
+        validar(imagen, 'No se pudo leer la imagen. Selecciona otro archivo.');
+    });
+})();
 </script>
 {% endblock %}

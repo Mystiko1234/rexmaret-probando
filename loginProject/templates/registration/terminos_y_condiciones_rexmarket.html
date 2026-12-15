@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Términos y Condiciones — RexMarket</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
+    <style>
+        :root {
+            --rex-orange: #ff8c00;
+            --rex-orange-deep: #ff5e00;
+            --rex-orange-soft: #fff4e6;
+            --rex-navy: #1b2838;
+            --rex-bg: #f4f6f9;
+            --rex-border: #e6ebf1;
+        }
+        * {
+            scroll-behavior: smooth;
+        }
+        body {
+            font-family: 'Mukta', system-ui, -apple-system, sans-serif;
+            background-color: var(--rex-bg);
+            color: #2c3540;
+            line-height: 1.6;
+        }
+        .rex-navbar {
+            background: linear-gradient(135deg, #ff9600 0%, #ff6200 100%);
+            box-shadow: 0 4px 18px rgba(255, 115, 0, 0.22);
+        }
+        .rex-hero {
+            background: linear-gradient(135deg, #1b2838 0%, #26384d 60%, #34495e 100%);
+            color: #ffffff;
+            position: relative;
+            overflow: hidden;
+        }
+        .rex-hero::after {
+            content: "";
+            position: absolute;
+            right: -60px;
+            top: -60px;
+            width: 260px;
+            height: 260px;
+            border-radius: 50%;
+            background: radial-gradient(circle, rgba(255, 140, 0, 0.28) 0%, rgba(255, 140, 0, 0) 70%);
+            pointer-events: none;
+        }
+        .rex-hero-pill {
+            background: rgba(255, 140, 0, 0.18);
+            border: 1px solid rgba(255, 165, 0, 0.45);
+            color: #ffbe6b;
+        }
+        .rex-summary-box {
+            background: #ffffff;
+            border: 1px solid var(--rex-border);
+            border-top: 3px solid var(--rex-orange);
+            border-radius: 0.9rem;
+            padding: 1rem 1.15rem;
+            height: 100%;
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+        .rex-summary-box:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 22px rgba(27, 40, 56, 0.06);
+        }
+        .rex-toc {
+            position: sticky;
+            top: 88px;
+            background: #ffffff;
+            border: 1px solid var(--rex-border);
+            border-radius: 1rem;
+            padding: 1.25rem;
+        }
+        .rex-toc-link {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            padding: 0.5rem 0.75rem;
+            border-radius: 0.6rem;
+            color: #4b5563;
+            text-decoration: none;
+            font-weight: 500;
+            font-size: 0.95rem;
+            transition: all 0.18s ease;
+        }
+        .rex-toc-link:hover {
+            background: var(--rex-orange-soft);
+            color: #d95d00;
+        }
+        .rex-toc-num {
+            font-size: 0.75rem;
+            font-weight: 700;
+            width: 24px;
+            height: 24px;
+            border-radius: 6px;
+            background: #f1f5f9;
+            color: var(--rex-navy);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .rex-toc-link:hover .rex-toc-num {
+            background: var(--rex-orange);
+            color: #ffffff;
+        }
+        .rex-card {
+            background: #ffffff;
+            border: 1px solid var(--rex-border);
+            border-radius: 1.1rem;
+            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.03);
+            scroll-margin-top: 88px;
+            overflow: hidden;
+        }
+        .rex-card-head {
+            padding: 1.25rem 1.5rem 0.75rem;
+            display: flex;
+            align-items: center;
+            gap: 0.9rem;
+            border-bottom: 1px solid #f3f5f8;
+        }
+        .rex-card-body {
+            padding: 1.25rem 1.5rem 1.5rem;
+        }
+        .rex-icon-box {
+            width: 44px;
+            height: 44px;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #fff3e0 0%, #ffe4bf 100%);
+            color: #d95d00;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.25rem;
+            flex-shrink: 0;
+        }
+        .rex-step-badge {
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #d95d00;
+            font-weight: 700;
+        }
+        .rex-callout-info {
+            background: #f8fafc;
+            border-left: 4px solid var(--rex-orange);
+            border-radius: 0.6rem;
+            padding: 0.9rem 1.1rem;
+        }
+        .rex-callout-warn {
+            background: #fff5f5;
+            border-left: 4px solid #dc3545;
+            border-radius: 0.6rem;
+            padding: 0.9rem 1.1rem;
+        }
+        .rex-state-pill {
+            background: #f8fafc;
+            border: 1px solid #dce3ec;
+            color: #334155;
+            font-weight: 600;
+            padding: 0.35rem 0.8rem;
+            border-radius: 999px;
+            font-size: 0.85rem;
+        }
+        .rex-state-pill.done {
+            background: #ecfdf5;
+            border-color: #a7f3d0;
+            color: #065f46;
+        }
+        .rex-btn-orange {
+            background: linear-gradient(135deg, #ff9600 0%, #ff6200 100%);
+            border: none;
+            color: #ffffff;
+            font-weight: 600;
+        }
+        .rex-btn-orange:hover {
+            filter: brightness(0.95);
+            color: #ffffff;
+        }
+        @media print {
+            .rex-navbar, .rex-no-print { display: none !important; }
+            body { background: #ffffff; }
+            .rex-card { box-shadow: none !important; break-inside: avoid; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Navbar estilo RexMarket -->
+    <nav class="navbar rex-navbar sticky-top py-2">
+        <div class="container">
+            <a class="navbar-brand d-flex align-items-center text-white fw-bold fs-4 text-decoration-none" href="/">
+                <i class="bi bi-bag-check-fill me-2"></i> RexMarket
+                <span class="badge bg-white text-dark ms-2 fs-6 fw-semibold rounded-pill">Legal</span>
+            </a>
+            <div class="d-flex align-items-center gap-2 rex-no-print">
+                <button onclick="window.print()" class="btn btn-sm btn-light rounded-pill px-3 fw-semibold">
+                    <i class="bi bi-printer me-1"></i> Imprimir / PDF
+                </button>
+                <a href="/" class="btn btn-sm btn-dark rounded-pill px-3 fw-semibold">
+                    <i class="bi bi-house-door me-1"></i> Volver al inicio
+                </a>
+            </div>
+        </div>
+    </nav>
+
+    <main class="container py-4 py-md-5">
+        <!-- Hero -->
+        <div class="rex-hero rounded-4 p-4 p-md-5 shadow-sm mb-4">
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                <span class="badge rex-hero-pill rounded-pill px-3 py-2 fw-semibold">
+                    <i class="bi bi-shield-check me-1"></i> Documento Oficial · Comunidad INACAP
+                </span>
+                <span class="small text-white-50">
+                    <i class="bi bi-calendar3 me-1"></i> Última actualización: Diciembre de 2026
+                </span>
+            </div>
+            <h1 class="display-6 fw-bold mb-2">Términos y Condiciones de Uso</h1>
+            <p class="text-white-50 mb-0" style="max-width: 760px; font-size: 1.08rem;">
+                Marco legal y operativo aplicable al registro institucional, publicación de productos, coordinación de entregas, pagos de plataforma y resguardo de datos personales en <strong>RexMarket</strong>.
+            </p>
+        </div>
+
+        <!-- Resumen ejecutivo en 3 tarjetas -->
+        <div class="row g-3 mb-4">
+            <div class="col-12 col-md-4">
+                <div class="rex-summary-box">
+                    <div class="d-flex align-items-center gap-2 fw-bold text-dark mb-1">
+                        <i class="bi bi-mortarboard-fill text-warning fs-5"></i> Acceso exclusivo INACAP
+                    </div>
+                    <p class="small text-secondary mb-0">
+                        Solo estudiantes verificados con RUT válido, correo <code>@inacapmail.cl</code> y sede asociada.
+                    </p>
+                </div>
+            </div>
+            <div class="col-12 col-md-4">
+                <div class="rex-summary-box">
+                    <div class="d-flex align-items-center gap-2 fw-bold text-dark mb-1">
+                        <i class="bi bi-credit-card-2-front-fill text-warning fs-5"></i> Sin intermediar el pago
+                    </div>
+                    <p class="small text-secondary mb-0">
+                        Webpay Plus procesa solo comisión (2% mín. $50) o destacados; el producto se acuerda directo.
+                    </p>
+                </div>
+            </div>
+            <div class="col-12 col-md-4">
+                <div class="rex-summary-box">
+                    <div class="d-flex align-items-center gap-2 fw-bold text-dark mb-1">
+                        <i class="bi bi-lock-fill text-warning fs-5"></i> Privacidad garantizada
+                    </div>
+                    <p class="small text-secondary mb-0">
+                        Cumplimiento de Ley N° 19.628 y N° 21.719, con derecho a solicitar eliminación de cuenta.
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <div class="row g-4">
+            <!-- Sidebar índice (desktop) -->
+            <aside class="col-12 col-lg-3 rex-no-print">
+                <div class="rex-toc shadow-sm">
+                    <div class="fw-bold text-uppercase small text-muted mb-2 px-2" style="letter-spacing: 0.05em;">
+                        Contenido
+                    </div>
+                    <nav class="d-flex flex-column gap-1">
+                        <a href="#sec-1" class="rex-toc-link"><span class="rex-toc-num">01</span> Naturaleza del servicio</a>
+                        <a href="#sec-2" class="rex-toc-link"><span class="rex-toc-num">02</span> Acceso y verificación</a>
+                        <a href="#sec-3" class="rex-toc-link"><span class="rex-toc-num">03</span> Tarifas y Webpay</a>
+                        <a href="#sec-4" class="rex-toc-link"><span class="rex-toc-num">04</span> Pedidos, QR y envío</a>
+                        <a href="#sec-5" class="rex-toc-link"><span class="rex-toc-num">05</span> Contenidos prohibidos</a>
+                        <a href="#sec-6" class="rex-toc-link"><span class="rex-toc-num">06</span> Moderación y apelación</a>
+                        <a href="#sec-7" class="rex-toc-link"><span class="rex-toc-num">07</span> Datos personales</a>
+                        <a href="#sec-8" class="rex-toc-link"><span class="rex-toc-num">08</span> Responsabilidad</a>
+                        <a href="#sec-9" class="rex-toc-link"><span class="rex-toc-num">09</span> Jurisdicción</a>
+                    </nav>
+                    <hr class="my-3 opacity-25">
+                    <div class="small text-secondary px-2">
+                        <div class="fw-semibold text-dark mb-1">¿Dudas o solicitudes?</div>
+                        <a href="mailto:oficialrexmarket@gmail.com" class="text-decoration-none fw-semibold" style="color: #d95d00;">
+                            <i class="bi bi-envelope me-1"></i> oficialrexmarket@gmail.com
+                        </a>
+                    </div>
+                </div>
+            </aside>
+
+            <!-- Contenido principal -->
+            <div class="col-12 col-lg-9 d-flex flex-column gap-4">
+
+                <!-- 01 -->
+                <section id="sec-1" class="rex-card">
+                    <div class="rex-card-head">
+                        <div class="rex-icon-box"><i class="bi bi-shop"></i></div>
+                        <div>
+                            <div class="rex-step-badge">Cláusula 01</div>
+                            <h2 class="h5 fw-bold mb-0">Aceptación y naturaleza de la plataforma</h2>
+                        </div>
+                    </div>
+                    <div class="rex-card-body">
+                        <p class="text-secondary mb-3">
+                            Al registrarse, verificar su cuenta o utilizar <strong>RexMarket</strong>, el usuario acepta íntegramente estos Términos y Condiciones.
+                        </p>
+                        <div class="row g-3">
+                            <div class="col-12 col-md-6">
+                                <div class="p-3 rounded-3 bg-light h-100 border">
+                                    <div class="fw-bold text-success small mb-1">
+                                        <i class="bi bi-check-circle-fill me-1"></i> Qué hace RexMarket
+                                    </div>
+                                    <p class="small text-secondary mb-0">
+                                        Centraliza el catálogo, el chat interno y la trazabilidad de entregas entre estudiantes verificados de <strong>INACAP</strong>.
+                                    </p>
+                                </div>
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <div class="p-3 rounded-3 bg-light h-100 border">
+                                    <div class="fw-bold text-danger small mb-1">
+                                        <i class="bi bi-x-circle-fill me-1"></i> Qué NO hace RexMarket
+                                    </div>
+                                    <p class="small text-secondary mb-0">
+                                        No es propietario, vendedor, comprador ni garante de los bienes publicados, ni parte en los acuerdos entre estudiantes.
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 02 -->
+                <section id="sec-2" class="rex-card">
+                    <div class="rex-card-head">
+                        <div class="rex-icon-box"><i class="bi bi-person-badge"></i></div>
+                        <div>
+                            <div class="rex-step-badge">Cláusula 02</div>
+                            <h2 class="h5 fw-bold mb-0">Requisitos de acceso y verificación institucional</h2>
+                        </div>
+                    </div>
+                    <div class="rex-card-body">
+                        <p class="text-secondary mb-3">El acceso está restringido exclusivamente a estudiantes que acrediten:</p>
+                        <div class="d-flex flex-wrap gap-2 mb-3">
+                            <span class="badge bg-light text-dark border px-3 py-2 fs-6 fw-normal">
+                                <i class="bi bi-card-text text-warning me-1"></i> <strong>RUT válido</strong> verificado
+                            </span>
+                            <span class="badge bg-light text-dark border px-3 py-2 fs-6 fw-normal">
+                                <i class="bi bi-envelope-check text-warning me-1"></i> Correo <code>@inacapmail.cl</code>
+                            </span>
+                            <span class="badge bg-light text-dark border px-3 py-2 fs-6 fw-normal">
+                                <i class="bi bi-geo-alt text-warning me-1"></i> <strong>Sede INACAP</strong> asociada
+                            </span>
+                        </div>
+                        <p class="text-secondary mb-0">
+                            Cada usuario es responsable de la veracidad de sus datos y de la confidencialidad de sus códigos de verificación. Queda prohibida la suplantación de identidad o la cesión de cuentas a terceros.
+                        </p>
+                    </div>
+                </section>
+
+                <!-- 03 -->
+                <section id="sec-3" class="rex-card">
+                    <div class="rex-card-head">
+                        <div class="rex-icon-box"><i class="bi bi-credit-card"></i></div>
+                        <div>
+                            <div class="rex-step-badge">Cláusula 03</div>
+                            <h2 class="h5 fw-bold mb-0">Publicación de productos, comisiones y pagos</h2>
+                        </div>
+                    </div>
+                    <div class="rex-card-body">
+                        <p class="text-secondary mb-3">
+                            El vendedor declara ser titular legítimo del producto o servicio ofrecido, describirlo fielmente y cumplir con la normativa chilena vigente. Los cobros de plataforma se procesan vía <strong>Transbank Webpay Plus</strong>:
+                        </p>
+                        <div class="table-responsive mb-3">
+                            <table class="table table-bordered align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Concepto</th>
+                                        <th>Tarifa</th>
+                                        <th>Aplicación</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="text-secondary">
+                                    <tr>
+                                        <td class="fw-semibold text-dark">Comisión por publicación</td>
+                                        <td><span class="badge bg-warning-subtle text-dark border">2% (mín. $50 CLP)</span></td>
+                                        <td>Cobro único al publicar el artículo en el catálogo.</td>
+                                    </tr>
+                                    <tr>
+                                        <td class="fw-semibold text-dark">Planes de destacado (opcional)</td>
+                                        <td><span class="badge bg-light text-dark border">$490 · $1.490 · $2.990</span></td>
+                                        <td>Posicionamiento destacado por 1, 3 o 7 días.</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="rex-callout-info small text-secondary">
+                            <strong class="text-dark"><i class="bi bi-info-circle me-1 text-warning"></i> No intermediación del precio del producto:</strong>
+                            RexMarket <strong>no recauda, custodia ni intermedia</strong> el pago del producto acordado entre comprador y vendedor; el medio y momento de pago se definen directamente entre las partes.
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 04 -->
+                <section id="sec-4" class="rex-card">
+                    <div class="rex-card-head">
+                        <div class="rex-icon-box"><i class="bi bi-qr-code-scan"></i></div>
+                        <div>
+                            <div class="rex-step-badge">Cláusula 04</div>
+                            <h2 class="h5 fw-bold mb-0">Coordinación de pedidos, chat y entrega</h2>
+                        </div>
+                    </div>
+                    <div class="rex-card-body">
+                        <ul class="text-secondary mb-3">
+                            <li class="mb-2">
+                                <strong>Chat interno:</strong> Las conversaciones están sujetas a normas de respeto y solo pueden ser revisadas ante un reporte formal para fines de moderación.
+                            </li>
+                            <li class="mb-2">
+                                <strong>Entrega presencial:</strong> Se valida mediante <strong>código QR</strong> y verificación de proximidad por <strong>geolocalización (radio ≤ 15 metros, máximo 8 intentos)</strong>.
+                            </li>
+                            <li>
+                                <strong>Envío externo:</strong> El vendedor registra el número de seguimiento de la encomienda y el comprador confirma la recepción en plataforma.
+                            </li>
+                        </ul>
+                        <div class="p-3 bg-light rounded-3 border">
+                            <div class="small fw-bold text-dark mb-2">Flujo trazable de estados del pedido:</div>
+                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                <span class="rex-state-pill">1. Solicitado</span>
+                                <i class="bi bi-arrow-right text-muted"></i>
+                                <span class="rex-state-pill">2. Acordado</span>
+                                <i class="bi bi-arrow-right text-muted"></i>
+                                <span class="rex-state-pill">3. En Camino</span>
+                                <i class="bi bi-arrow-right text-muted"></i>
+                                <span class="rex-state-pill">4. En Sitio / Enviado</span>
+                                <i class="bi bi-arrow-right text-muted"></i>
+                                <span class="rex-state-pill done"><i class="bi bi-check2-circle me-1"></i> 5. Completado</span>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 05 -->
+                <section id="sec-5" class="rex-card">
+                    <div class="rex-card-head">
+                        <div class="rex-icon-box"><i class="bi bi-slash-circle"></i></div>
+                        <div>
+                            <div class="rex-step-badge">Cláusula 05</div>
+                            <h2 class="h5 fw-bold mb-0">Conductas y contenidos prohibidos</h2>
+                        </div>
+                    </div>
+                    <div class="rex-card-body">
+                        <div class="rex-callout-warn mb-0">
+                            <div class="fw-bold text-danger small mb-2">
+                                <i class="bi bi-exclamation-triangle-fill me-1"></i> Queda estrictamente prohibido publicar o enviar:
+                            </div>
+                            <ul class="text-secondary small mb-0">
+                                <li class="mb-1">Artículos ilícitos, robados, falsificados, armas, explosivos, drogas, sustancias controladas o medicamentos con receta.</li>
+                                <li class="mb-1">Contenido fraudulento, engañoso, ofensivo, discriminatorio o que infrinja propiedad intelectual.</li>
+                                <li>Spam, acoso, suplantación o recolección no autorizada de datos de otros estudiantes.</li>
+                            </ul>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 06 -->
+                <section id="sec-6" class="rex-card">
+                    <div class="rex-card-head">
+                        <div class="rex-icon-box"><i class="bi bi-shield-exclamation"></i></div>
+                        <div>
+                            <div class="rex-step-badge">Cláusula 06</div>
+                            <h2 class="h5 fw-bold mb-0">Moderación, suspensiones y apelaciones</h2>
+                        </div>
+                    </div>
+                    <div class="rex-card-body">
+                        <p class="text-secondary mb-2">
+                            RexMarket cuenta con un módulo de reportes para publicaciones, mensajes, comentarios y perfiles. Ante infracciones, la administración podrá <strong>ocultar publicaciones, cancelar pedidos administrativamente, advertir o suspender cuentas</strong>, dejando registro en la bitácora de auditoría interna.
+                        </p>
+                        <p class="text-secondary mb-0">
+                            Todo usuario sancionado tiene derecho a presentar una <strong>apelación formal</strong> dentro de la plataforma para su revisión administrativa.
+                        </p>
+                    </div>
+                </section>
+
+                <!-- 07 -->
+                <section id="sec-7" class="rex-card">
+                    <div class="rex-card-head">
+                        <div class="rex-icon-box"><i class="bi bi-lock"></i></div>
+                        <div>
+                            <div class="rex-step-badge">Cláusula 07</div>
+                            <h2 class="h5 fw-bold mb-0">Protección de datos personales (Ley N° 19.628 y Ley N° 21.719)</h2>
+                        </div>
+                    </div>
+                    <div class="rex-card-body">
+                        <div class="row g-3">
+                            <div class="col-12 col-md-4">
+                                <div class="p-3 bg-light rounded-3 h-100 border">
+                                    <div class="fw-bold text-dark small mb-1">Finalidad del dato</div>
+                                    <p class="small text-secondary mb-0">
+                                        Nombre, RUT, correo <code>@inacapmail.cl</code>, sede y GPS puntual en entregas QR se usan solo para validar identidad, operar pedidos y auditar seguridad.
+                                    </p>
+                                </div>
+                            </div>
+                            <div class="col-12 col-md-4">
+                                <div class="p-3 bg-light rounded-3 h-100 border">
+                                    <div class="fw-bold text-dark small mb-1">Consentimiento</div>
+                                    <p class="small text-secondary mb-0">
+                                        Al registrarse, el usuario consiente este tratamiento. No se venden ni ceden datos a terceros ajenos a la operación técnica (Transbank).
+                                    </p>
+                                </div>
+                            </div>
+                            <div class="col-12 col-md-4">
+                                <div class="p-3 bg-light rounded-3 h-100 border">
+                                    <div class="fw-bold text-dark small mb-1">Eliminación de cuenta</div>
+                                    <p class="small text-secondary mb-0">
+                                        El usuario puede solicitar acceso, rectificación o eliminación en la plataforma o vía <code>oficialrexmarket@gmail.com</code>.
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 08 -->
+                <section id="sec-8" class="rex-card">
+                    <div class="rex-card-head">
+                        <div class="rex-icon-box"><i class="bi bi-file-earmark-check"></i></div>
+                        <div>
+                            <div class="rex-step-badge">Cláusula 08</div>
+                            <h2 class="h5 fw-bold mb-0">Limitación de responsabilidad</h2>
+                        </div>
+                    </div>
+                    <div class="rex-card-body">
+                        <p class="text-secondary mb-0">
+                            En los términos permitidos por la <strong>Ley N° 19.496</strong> y la normativa civil aplicable, RexMarket no responde por la calidad, idoneidad, estado físico, garantía ni cumplimiento de la entrega física de los bienes transados entre usuarios, sin perjuicio de las herramientas de verificación, moderación y trazabilidad que ofrece la plataforma.
+                        </p>
+                    </div>
+                </section>
+
+                <!-- 09 -->
+                <section id="sec-9" class="rex-card">
+                    <div class="rex-card-head">
+                        <div class="rex-icon-box"><i class="bi bi-geo-alt"></i></div>
+                        <div>
+                            <div class="rex-step-badge">Cláusula 09</div>
+                            <h2 class="h5 fw-bold mb-0">Modificaciones y jurisdicción</h2>
+                        </div>
+                    </div>
+                    <div class="rex-card-body">
+                        <p class="text-secondary mb-0">
+                            RexMarket podrá actualizar estos Términos y Condiciones notificándolo oportunamente dentro de la plataforma. Para cualquier controversia derivada de su interpretación o aplicación, regirán las leyes de la <strong>República de Chile</strong>.
+                        </p>
+                    </div>
+                </section>
+
+            </div>
+        </div>
+
+        <!-- Footer -->
+        <footer class="mt-5 pt-4 border-top d-flex flex-wrap align-items-center justify-content-between gap-3 rex-no-print">
+            <div class="small text-muted">
+                <strong>RexMarket</strong> · Marketplace Universitario INACAP · Contacto:
+                <a href="mailto:oficialrexmarket@gmail.com" class="text-decoration-none fw-semibold" style="color: #d95d00;">oficialrexmarket@gmail.com</a>
+            </div>
+            <div class="d-flex gap-2">
+                <a href="#" class="btn btn-sm btn-outline-secondary rounded-pill px-3">
+                    <i class="bi bi-arrow-up me-1"></i> Subir
+                </a>
+                <a href="/" class="btn btn-sm rex-btn-orange rounded-pill px-3">
+                    <i class="bi bi-house-door me-1"></i> Ir al inicio
+                </a>
+            </div>
+        </footer>
+    </main>
+
+</body>
+</html>

@@ -140,6 +140,16 @@
                             </div>
                         </div>
 
+                        <div class="form-check mb-3">
+                            {{ form.acepta_terminos }}
+                            <label class="form-check-label" for="{{ form.acepta_terminos.id_for_label }}">
+                                Acepto los <a href="{% url 'terminos_y_condiciones' %}" target="_blank" rel="noopener" class="fw-semibold">términos y condiciones</a>
+                            </label>
+                            {% if form.acepta_terminos.errors %}
+                                <div class="invalid-feedback d-block">{{ form.acepta_terminos.errors|join:', ' }}</div>
+                            {% endif %}
+                        </div>
+
                         <!-- Botón Submit -->
                         <button type="submit" class="btn btn-primary w-100 btn-lg rounded-pill fw-bold shadow-sm mb-3 signup-btn position-relative overflow-hidden">
                             <span class="btn-text">Registrarse <i class="bi bi-person-plus ms-2"></i></span>

@@ -45,6 +45,11 @@ urlpatterns = [
     path('apelar-suspension/', views.solicitar_apelacion_view, name='solicitar_apelacion'),
     path('administracion/apelaciones/<int:apelacion_id>/resolver/', views.resolver_apelacion_admin, name='resolver_apelacion_admin'),
     path('signup/', views.SignUpView.as_view(), name='signup'),
+    path(
+        'signup/terminos-y-condiciones/',
+        TemplateView.as_view(template_name='registration/terminos_y_condiciones_rexmarket.html'),
+        name='terminos_y_condiciones'
+    ),
     path('verify-email/', views.VerifyEmailView.as_view(), name='verify_email'),
     path('verify-email/resend/', views.resend_verification_code, name='resend_verification_code'),
     path('profile/', views.ProfileView.as_view(), name='profile'),

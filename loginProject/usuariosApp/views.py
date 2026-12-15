@@ -1954,11 +1954,16 @@ def publicar_producto(request):
     sede_usuario = perfil_usuario.sede if perfil_usuario else None
     initial_data = {'sede': sede_usuario} if sede_usuario else {}
 
-    if request.method == "POST":
-        form = ProductoForm(request.POST, request.FILES, initial=initial_data)
-        if sede_usuario and 'sede' in form.fields:
-            form.fields['sede'].disabled = True
+    form = ProductoForm(
+        data=request.POST if request.method == "POST" else None,
+        files=request.FILES if request.method == "POST" else None,
+        initial=initial_data,
+    )
+    if sede_usuario:
+        form.fields['sede'].disabled = True
+        form.fields['sede'].help_text = 'Asignada automáticamente según tu sede registrada.'
 
+    if request.method == "POST":
         if form.is_valid():
             precio_cand = Producto._parsear_monto_clp(form.cleaned_data.get('precio'))
             if precio_cand <= 0:
@@ -1997,12 +2002,6 @@ def publicar_producto(request):
                 error_redirect=lambda: redirect('profile'),
                 mensaje_error='No se pudo conectar con Webpay en este momento. Tu producto quedó guardado en tu perfil para reintentar el pago.'
             )
-    else:
-        form = ProductoForm(initial=initial_data)
-        if sede_usuario and 'sede' in form.fields:
-            form.fields['sede'].disabled = True
-            form.fields['sede'].help_text = 'Asignada automáticamente según tu sede registrada.'
-
     return render(request, 'publicar_producto.html', {'form': form})
 
 

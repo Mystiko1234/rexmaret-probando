@@ -73,6 +73,27 @@ class ProductoForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if not self.instance.pk:
+            self.fields['nombre'].widget.attrs.update({
+                'minlength': 3, 'autocapitalize': 'sentences', 'placeholder': 'Ej. Calculadora científica',
+            })
+            self.fields['descripcion'].label = 'Descripción'
+            self.fields['descripcion'].widget.attrs.update({
+                'rows': 5, 'minlength': 10, 'maxlength': 2000, 'autocapitalize': 'sentences',
+                'placeholder': 'Describe el estado del producto, sus características y qué incluye.',
+                'aria-describedby': 'ayuda-descripcion',
+            })
+            self.fields['categoria'].label = 'Categoría'
+            self.fields['precio'].label = 'Precio (CLP)'
+            self.fields['precio'].widget.attrs.update({
+                'inputmode': 'numeric', 'data-max': MAX_PRECIO_CLP,
+                'aria-describedby': 'ayuda-precio error-precio',
+            })
+            self.fields['imagen'].help_text = f'JPG, PNG o WebP de hasta {MAX_IMAGE_SIZE_MB} MB.'
+            self.fields['imagen'].widget.attrs.update({
+                'data-max-bytes': MAX_IMAGE_SIZE_BYTES, 'aria-describedby': 'ayuda-imagen error-imagen',
+            })
+
         for field_name, field in self.fields.items():
             if field_name == 'imagen':
                 field.widget.attrs.setdefault('class', 'form-control-file')
@@ -163,10 +184,18 @@ class ProductoForm(forms.ModelForm):
 
     def clean_descripcion(self):
         descripcion = self.cleaned_data.get('descripcion', '').replace('\x00', '').strip()
+        if not self.instance.pk:
+            descripcion = descripcion.replace('\r\n', '\n')
         if len(descripcion) < 10:
             raise ValidationError("La descripción debe tener al menos 10 caracteres.")
         if len(descripcion) > 2000:
             raise ValidationError("La descripción no puede superar los 2.000 caracteres.")
+        if not self.instance.pk:
+            return re.sub(
+                r'(^|[.!?]\s|\n)[ \t¿¡"«“(]*[a-záéíóúüñ]',
+                lambda match: match.group().upper(),
+                descripcion,
+            )
         return descripcion
 
     def clean_precio(self):
@@ -221,6 +250,10 @@ class CustomUserCreationForm(UserCreationForm):
         label="Sede INACAP",
         error_messages={'required': 'Selecciona tu sede de INACAP.'}
     )
+    acepta_terminos = forms.BooleanField(
+        required=True,
+        error_messages={'required': 'Debes aceptar los términos y condiciones para registrarte.'}
+    )
 
     class Meta:
         model = User
@@ -231,6 +264,8 @@ class CustomUserCreationForm(UserCreationForm):
         for field_name, field in self.fields.items():
             if field_name in ('region', 'sede'):
                 field.widget.attrs['class'] = 'form-select'
+            elif field_name == 'acepta_terminos':
+                field.widget.attrs['class'] = 'form-check-input'
             else:
                 field.widget.attrs['class'] = 'form-control'
 
