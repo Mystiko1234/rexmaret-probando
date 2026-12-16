@@ -22,6 +22,13 @@ if ENV_FILE.exists():
                 key, val = line.split('=', 1)
                 os.environ.setdefault(key.strip(), val.strip().strip("'\""))
 
+# Configurar antes de importar PyTorch. En instancias pequeñas evitar que
+# el tokenizador y las operaciones de CPU compitan por todos los núcleos.
+if (os.cpu_count() or 1) <= 2:
+    os.environ.setdefault("OMP_NUM_THREADS", str(os.cpu_count() or 1))
+    os.environ.setdefault("MKL_NUM_THREADS", os.environ["OMP_NUM_THREADS"])
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
 # Seguridad por defecto (fail-closed): DEBUG inicia en False si no está definido en .env
 DEBUG = os.environ.get('DEBUG', 'False').lower() in ('true', '1', 'yes')
 

@@ -1,7 +1,7 @@
 from io import BytesIO
 from itertools import cycle
 import re
-
+from usuariosApp.moderacion_productos import moderar_producto
 from PIL import Image, ImageOps
 from django import forms
 from django.contrib.auth.forms import PasswordResetForm, UserCreationForm
@@ -18,16 +18,27 @@ MAX_IMAGE_DIMENSION = 4096
 ALLOWED_IMAGE_FORMATS = {'JPEG', 'PNG', 'WEBP'}
 MAX_PRECIO_CLP = 50_000_000
 
-
 class ProductoForm(forms.ModelForm):
+
     class Meta:
         model = Producto
-        fields = ['nombre', 'descripcion', 'precio', 'imagen', 'categoria', 'sede', 'acepta_envio']
+        fields = [
+            'nombre',
+            'descripcion',
+            'precio',
+            'imagen',
+            'categoria',
+            'sede',
+            'acepta_envio'
+        ]
 
     imagen = forms.ImageField(
         required=True,
         widget=forms.ClearableFileInput(
-            attrs={'class': 'form-control-file', 'accept': 'image/jpeg,image/png,image/webp'}
+            attrs={
+                'class': 'form-control-file',
+                'accept': 'image/jpeg,image/png,image/webp'
+            }
         ),
         error_messages={
             'required': 'La imagen del producto es obligatoria.',
@@ -38,7 +49,9 @@ class ProductoForm(forms.ModelForm):
     categoria = forms.ChoiceField(
         choices=Producto.CATEGORIAS,
         required=True,
-        widget=forms.Select(attrs={'class': 'form-control'}),
+        widget=forms.Select(
+            attrs={'class': 'form-control'}
+        ),
         error_messages={
             'required': 'Selecciona una categoría válida.',
         }
@@ -48,7 +61,9 @@ class ProductoForm(forms.ModelForm):
         queryset=Sede.objects.filter(activa=True),
         required=True,
         empty_label="Selecciona la sede de entrega...",
-        widget=forms.Select(attrs={'class': 'form-control'}),
+        widget=forms.Select(
+            attrs={'class': 'form-control'}
+        ),
         error_messages={
             'required': 'Debes seleccionar una sede de INACAP para el producto.',
         }
@@ -57,12 +72,19 @@ class ProductoForm(forms.ModelForm):
     acepta_envio = forms.BooleanField(
         required=False,
         label="Acepto realizar envíos por encomienda a estudiantes de otras regiones",
-        widget=forms.CheckboxInput(attrs={'class': 'form-check-input'})
+        widget=forms.CheckboxInput(
+            attrs={'class': 'form-check-input'}
+        )
     )
 
     precio = forms.CharField(
         max_length=20,
-        widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: 15.000'}),
+        widget=forms.TextInput(
+            attrs={
+                'class': 'form-control',
+                'placeholder': 'Ej: 15.000'
+            }
+        ),
         validators=[
             RegexValidator(
                 r'^\$?\s*\d{1,3}(?:[.,]\d{3})+$|^\$?\s*\d+$',
@@ -71,93 +93,216 @@ class ProductoForm(forms.ModelForm):
         ]
     )
 
+    # ==========================================
+    # CONFIGURACIÓN DEL FORMULARIO
+    # ==========================================
+
     def __init__(self, *args, **kwargs):
+
         super().__init__(*args, **kwargs)
+
         if not self.instance.pk:
+
             self.fields['nombre'].widget.attrs.update({
-                'minlength': 3, 'autocapitalize': 'sentences', 'placeholder': 'Ej. Calculadora científica',
+                'minlength': 3,
+                'autocapitalize': 'sentences',
+                'placeholder': 'Ej. Calculadora científica',
             })
+
             self.fields['descripcion'].label = 'Descripción'
+
             self.fields['descripcion'].widget.attrs.update({
-                'rows': 5, 'minlength': 10, 'maxlength': 2000, 'autocapitalize': 'sentences',
+                'rows': 5,
+                'minlength': 10,
+                'maxlength': 2000,
+                'autocapitalize': 'sentences',
                 'placeholder': 'Describe el estado del producto, sus características y qué incluye.',
                 'aria-describedby': 'ayuda-descripcion',
             })
+
             self.fields['categoria'].label = 'Categoría'
             self.fields['precio'].label = 'Precio (CLP)'
+
             self.fields['precio'].widget.attrs.update({
-                'inputmode': 'numeric', 'data-max': MAX_PRECIO_CLP,
+                'inputmode': 'numeric',
+                'data-max': MAX_PRECIO_CLP,
                 'aria-describedby': 'ayuda-precio error-precio',
             })
-            self.fields['imagen'].help_text = f'JPG, PNG o WebP de hasta {MAX_IMAGE_SIZE_MB} MB.'
+
+            self.fields['imagen'].help_text = (
+                f'JPG, PNG o WebP de hasta {MAX_IMAGE_SIZE_MB} MB.'
+            )
+
             self.fields['imagen'].widget.attrs.update({
-                'data-max-bytes': MAX_IMAGE_SIZE_BYTES, 'aria-describedby': 'ayuda-imagen error-imagen',
+                'data-max-bytes': MAX_IMAGE_SIZE_BYTES,
+                'aria-describedby': 'ayuda-imagen error-imagen',
             })
 
         for field_name, field in self.fields.items():
+
             if field_name == 'imagen':
-                field.widget.attrs.setdefault('class', 'form-control-file')
+
+                field.widget.attrs.setdefault(
+                    'class',
+                    'form-control-file'
+                )
+
             elif field_name == 'acepta_envio':
-                field.widget.attrs.setdefault('class', 'form-check-input')
+
+                field.widget.attrs.setdefault(
+                    'class',
+                    'form-check-input'
+                )
+
             else:
-                field.widget.attrs.setdefault('class', 'form-control')
+
+                field.widget.attrs.setdefault(
+                    'class',
+                    'form-control'
+                )
+
+    # ==========================================
+    # VALIDACIÓN Y SANITIZACIÓN DE IMÁGENES
+    # ==========================================
 
     def clean_imagen(self):
+
         imagen = self.cleaned_data.get('imagen')
+
         if not imagen:
             return imagen
 
-        if hasattr(imagen, 'size') and imagen.size > MAX_IMAGE_SIZE_BYTES:
-            raise ValidationError(f"La imagen no puede superar los {MAX_IMAGE_SIZE_MB} MB.")
+        if (
+            hasattr(imagen, 'size')
+            and imagen.size > MAX_IMAGE_SIZE_BYTES
+        ):
+            raise ValidationError(
+                f"La imagen no puede superar los {MAX_IMAGE_SIZE_MB} MB."
+            )
 
-        # Solo validar y sanitizar si es un archivo recién subido (evita duplicar archivos existentes al editar)
+        # Validar únicamente archivos recién subidos.
+
         if isinstance(imagen, UploadedFile):
+
             try:
+
                 imagen.seek(0)
+
                 img_verify = Image.open(imagen)
+
                 img_verify.verify()
+
                 formato = (img_verify.format or '').upper()
+
             except Exception:
-                raise ValidationError("El archivo subido está dañado o no es una imagen válida.")
+
+                raise ValidationError(
+                    "El archivo subido está dañado o no es una imagen válida."
+                )
 
             if formato not in ALLOWED_IMAGE_FORMATS:
-                raise ValidationError("Formato de imagen no permitido. Usa JPG, PNG o WebP.")
+
+                raise ValidationError(
+                    "Formato de imagen no permitido. Usa JPG, PNG o WebP."
+                )
 
             try:
+
                 imagen.seek(0)
+
                 img = Image.open(imagen)
+
                 ancho, alto = img.size
-                if ancho <= 0 or alto <= 0 or ancho > MAX_IMAGE_DIMENSION or alto > MAX_IMAGE_DIMENSION:
+
+                if (
+                    ancho <= 0
+                    or alto <= 0
+                    or ancho > MAX_IMAGE_DIMENSION
+                    or alto > MAX_IMAGE_DIMENSION
+                ):
+
                     raise ValidationError(
-                        f"Las dimensiones de la imagen no pueden superar los {MAX_IMAGE_DIMENSION}x{MAX_IMAGE_DIMENSION} píxeles."
+                        f"Las dimensiones de la imagen no pueden superar "
+                        f"los {MAX_IMAGE_DIMENSION}x{MAX_IMAGE_DIMENSION} píxeles."
                     )
 
-                # Aplica orientación EXIF antes de eliminar todos los metadatos (GPS, cámara, etc.)
+                # Aplicar orientación EXIF.
+
                 img = ImageOps.exif_transpose(img)
 
+                # Preparar imagen JPEG.
+
                 if formato == 'JPEG' and img.mode not in ('RGB', 'L'):
-                    fondo = Image.new('RGB', img.size, (255, 255, 255))
-                    if img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
+
+                    fondo = Image.new(
+                        'RGB',
+                        img.size,
+                        (255, 255, 255)
+                    )
+
+                    if (
+                        img.mode in ('RGBA', 'LA')
+                        or (
+                            img.mode == 'P'
+                            and 'transparency' in img.info
+                        )
+                    ):
+
                         img_rgba = img.convert('RGBA')
-                        fondo.paste(img_rgba, mask=img_rgba.split()[3])
+
+                        fondo.paste(
+                            img_rgba,
+                            mask=img_rgba.split()[3]
+                        )
+
                         img = fondo
+
                     else:
+
                         img = img.convert('RGB')
 
                 buffer = BytesIO()
+
                 if formato == 'JPEG':
-                    img.save(buffer, format='JPEG', quality=88, optimize=True)
+
+                    img.save(
+                        buffer,
+                        format='JPEG',
+                        quality=88,
+                        optimize=True
+                    )
+
                     content_type = 'image/jpeg'
+
                 elif formato == 'PNG':
-                    img.save(buffer, format='PNG', optimize=True)
+
+                    img.save(
+                        buffer,
+                        format='PNG',
+                        optimize=True
+                    )
+
                     content_type = 'image/png'
+
                 else:
-                    img.save(buffer, format='WEBP', quality=88)
+
+                    img.save(
+                        buffer,
+                        format='WEBP',
+                        quality=88
+                    )
+
                     content_type = 'image/webp'
 
                 tamano_limpio = buffer.tell()
+
                 buffer.seek(0)
-                nombre_limpio = re.sub(r'[^\w.\-]', '_', imagen.name or 'producto.jpg')[:100]
+
+                nombre_limpio = re.sub(
+                    r'[^\w.\-]',
+                    '_',
+                    imagen.name or 'producto.jpg'
+                )[:100]
 
                 return InMemoryUploadedFile(
                     file=buffer,
@@ -167,50 +312,181 @@ class ProductoForm(forms.ModelForm):
                     size=tamano_limpio,
                     charset=None,
                 )
+
             except ValidationError:
+
                 raise
+
             except Exception:
-                raise ValidationError("No se pudo procesar la imagen subida. Intenta con otro archivo JPG, PNG o WebP.")
+
+                raise ValidationError(
+                    "No se pudo procesar la imagen subida. "
+                    "Intenta con otro archivo JPG, PNG o WebP."
+                )
 
         return imagen
 
+    # ==========================================
+    # VALIDACIÓN DEL NOMBRE
+    # ==========================================
+
     def clean_nombre(self):
-        nombre = self.cleaned_data.get('nombre', '').replace('\x00', '').strip()
+
+        nombre = (
+            self.cleaned_data
+            .get('nombre', '')
+            .replace('\x00', '')
+            .strip()
+        )
+
         if len(nombre) < 3:
-            raise ValidationError("El nombre del producto debe tener al menos 3 caracteres.")
+
+            raise ValidationError(
+                "El nombre del producto debe tener al menos 3 caracteres."
+            )
+
         if len(nombre) > 100:
-            raise ValidationError("El nombre del producto no puede superar los 100 caracteres.")
-        return nombre[0].upper() + nombre[1:] if nombre else nombre
+
+            raise ValidationError(
+                "El nombre del producto no puede superar los 100 caracteres."
+            )
+
+        return (
+            nombre[0].upper() + nombre[1:]
+            if nombre
+            else nombre
+        )
+
+    # ==========================================
+    # VALIDACIÓN DE LA DESCRIPCIÓN
+    # ==========================================
 
     def clean_descripcion(self):
-        descripcion = self.cleaned_data.get('descripcion', '').replace('\x00', '').strip()
+
+        descripcion = (
+            self.cleaned_data
+            .get('descripcion', '')
+            .replace('\x00', '')
+            .strip()
+        )
+
         if not self.instance.pk:
+
             descripcion = descripcion.replace('\r\n', '\n')
+
         if len(descripcion) < 10:
-            raise ValidationError("La descripción debe tener al menos 10 caracteres.")
+
+            raise ValidationError(
+                "La descripción debe tener al menos 10 caracteres."
+            )
+
         if len(descripcion) > 2000:
-            raise ValidationError("La descripción no puede superar los 2.000 caracteres.")
+
+            raise ValidationError(
+                "La descripción no puede superar los 2.000 caracteres."
+            )
+
         if not self.instance.pk:
+
             return re.sub(
                 r'(^|[.!?]\s|\n)[ \t¿¡"«“(]*[a-záéíóúüñ]',
                 lambda match: match.group().upper(),
                 descripcion,
             )
+
         return descripcion
 
+    # ==========================================
+    # VALIDACIÓN DEL PRECIO
+    # ==========================================
+
     def clean_precio(self):
-        raw = self.cleaned_data.get('precio', '').replace('$', '').strip()
-        solo_digitos = re.sub(r'[.,\s]', '', raw)
+
+        raw = (
+            self.cleaned_data
+            .get('precio', '')
+            .replace('$', '')
+            .strip()
+        )
+
+        solo_digitos = re.sub(
+            r'[.,\s]',
+            '',
+            raw
+        )
+
         if not solo_digitos.isdigit():
-            raise ValidationError("El precio debe ser un número entero válido.")
+
+            raise ValidationError(
+                "El precio debe ser un número entero válido."
+            )
 
         valor = int(solo_digitos)
+
         if valor <= 0:
-            raise ValidationError("El precio debe ser mayor a $0.")
+
+            raise ValidationError(
+                "El precio debe ser mayor a $0."
+            )
+
         if valor > MAX_PRECIO_CLP:
-            raise ValidationError(f"El precio no puede superar los ${MAX_PRECIO_CLP:,} CLP.".replace(',', '.'))
+
+            raise ValidationError(
+                f"El precio no puede superar los "
+                f"${MAX_PRECIO_CLP:,} CLP.".replace(',', '.')
+            )
 
         return str(valor)
+
+    # ==========================================
+    # MODERACIÓN HÍBRIDA DE PUBLICACIONES
+    # FILTRO LÉXICO + INTELIGENCIA ARTIFICIAL
+    # ==========================================
+
+    def clean(self):
+        cleaned_data = super().clean()
+
+        if self.errors:
+            return cleaned_data
+
+        nombre = cleaned_data.get('nombre', '')
+        descripcion = cleaned_data.get('descripcion', '')
+
+        if not nombre or not descripcion:
+            return cleaned_data
+
+        resultado = moderar_producto(
+            nombre=nombre,
+            descripcion=descripcion
+        )
+
+        nivel = resultado.get('nivel')
+
+        if nivel == 'error':
+            raise ValidationError(
+                "El sistema de moderación no está disponible.",
+                code='moderacion_no_disponible'
+            )
+
+        if nivel in ('rojo', 'amarillo'):
+            campos = {'nombre', 'descripcion'}.intersection(resultado.get('campos') or ())
+            motivo = 'prohibido' if nivel == 'rojo' else 'sospechoso'
+            if not campos:
+                raise ValidationError(
+                    f"Se detectó contenido {motivo} en la publicación. "
+                    "Revisa el nombre y la descripción."
+                )
+            for campo, etiqueta in (('nombre', 'el nombre'), ('descripcion', 'la descripción')):
+                if campo in campos:
+                    self.add_error(campo, f"Se detectó contenido {motivo} en {etiqueta}.")
+            return cleaned_data
+
+        if not resultado.get('permitido', False):
+            raise ValidationError(
+                "No se pudo autorizar la publicación."
+            )
+
+        return cleaned_data
 
 
 def validar_rut(rut: str) -> bool:

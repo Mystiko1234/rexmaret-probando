@@ -52,6 +52,7 @@ from usuariosApp.models import (
     VerificationCode
 )
 from usuariosApp.moderation import analyze_message
+from usuariosApp.moderacion_productos import precargar_moderacion
 from usuariosApp.notificaciones_moderacion import (
     avisar_moderacion, enviar_correo_moderacion, firmar_acceso_apelacion, leer_acceso_apelacion,
 )
@@ -1951,6 +1952,9 @@ def publicar_producto(request):
         messages.error(request, 'Tu cuenta no se encuentra habilitada para publicar.')
         return redirect('home')
 
+    if request.method == "GET":
+        precargar_moderacion()
+
     perfil_usuario = getattr(request.user, 'perfil', None)
     sede_usuario = perfil_usuario.sede if perfil_usuario else None
     initial_data = {'sede': sede_usuario} if sede_usuario else {}
@@ -2920,6 +2924,7 @@ def editar_producto(request, pk):
                     producto_editado.save()
                     return redirect('detalle_producto', producto_id=prod_lock.id)
     else:
+        precargar_moderacion()
         form = ProductoForm(instance=producto)
         if 'precio' in form.fields:
             form.fields['precio'].help_text = (
